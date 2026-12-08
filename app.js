@@ -5,7 +5,7 @@
   const data = window.BATTERY_DATA;
   const model = window.BatteryEstimator;
   const hierarchy = window.BatteryHierarchy;
-  const keys = { units: 'battery-twin-fleet-v1', theme: 'battery-twin-theme' };
+  const keys = { units: 'battery-twin-fleet-v1' };
   const statusNames = { normal: '状态正常', watch: '容量偏低', warning: '建议维护' };
   const viewNames = { soc: '电量变化', cap: '容量衰减趋势', life: '寿命预测轨迹' };
   const colours = {
@@ -435,20 +435,7 @@
     let playback = null;
     let nextId = 0;
 
-    function setTheme(theme) {
-      const grid = theme !== 'light';
-      document.documentElement.dataset.theme = grid ? 'grid' : 'light';
-      $('theme-label').textContent = grid ? '切至浅色' : '切至深蓝';
-      $('theme-toggle').setAttribute('aria-pressed', String(grid));
-      if (route.id) chart.refresh();
-      else if (!route.cluster) stationChart?.refresh();
-    }
-    setTheme(load(keys.theme));
-    $('theme-toggle').addEventListener('click', () => {
-      const theme = document.documentElement.dataset.theme === 'grid' ? 'light' : 'grid';
-      setTheme(theme);
-      save(keys.theme, theme);
-    });
+    document.documentElement.dataset.theme = 'grid';
 
     function persist() {
       const units = [...devices.values()].filter(unit => unit.type === 'static').map(unit => {

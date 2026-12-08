@@ -15,17 +15,12 @@
   <a class="skip-link" href="#main-content">跳到主要内容</a>
   <header class="site-header console-header">
     <div class="shell header-inner">
-      <div class="console-wing console-wing--left"><span>台架与静态估算监测</span></div>
+      <div class="console-wing console-wing--left" aria-hidden="true"></div>
       <div class="console-title">
         <strong>储能电池数字孪生监测系统</strong>
-        <span lang="en">BESS DIGITAL TWIN MONITOR</span>
       </div>
       <div class="header-actions console-wing console-wing--right">
-        <time id="system-clock" aria-label="本机参考时间" title="本机参考时间（数据为离线归档回放）"></time>
-        <span class="offline-indicator" title="当前未接入现场实时数据，运行于台架归档与静态估算模式"><span aria-hidden="true"></span>离线回放模式</span>
-        <button id="theme-toggle" class="button theme-toggle" type="button" aria-pressed="true">
-          <span class="theme-icon" aria-hidden="true"></span><span id="theme-label">切至浅色</span>
-        </button>
+        <time id="system-clock" aria-label="系统时间"></time>
       </div>
     </div>
   </header>
@@ -226,11 +221,6 @@
       </template>
     </div>
   </main>
-
-  <footer class="shell site-footer">
-    <span>城市配电数字孪生 · 储能电池设备状态监测</span>
-    <span>NASA / CALCE 台架数据与静态参数估算 · 纯离线运行</span>
-  </footer>
 
   <script>
     window.addEventListener('load', () => {

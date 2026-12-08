@@ -1,58 +1,4 @@
-:root {
-  color-scheme: light;
-  --page: #edf2f6;
-  --panel: #fbfdff;
-  --steel: #e3ebf2;
-  --inset: #f1f6fa;
-  --ink: #182d40;
-  --muted: #4e6377;
-  --edge: #c8d5e0;
-  --edge-strong: #a8bbcb;
-  --accent: #285a7c;
-  --accent-soft: #e4eff7;
-  --primary: #274d69;
-  --primary-hover: #376787;
-  --primary-ink: #fff;
-  --shadow: #1b3a5310;
-  --console-bg: linear-gradient(100deg, #e3edf4, #fbfdff 50%, #e3edf4);
-  --page-grid: #6b8da416;
-  --page-glow: #f9fcff;
-  --window-bg: var(--panel);
-  --heading-bg: linear-gradient(90deg, var(--accent-soft), var(--inset));
-  --heading-line: var(--edge-strong);
-  --corner: #56809c;
-  --led-off: #d5e0e8;
-  --led-glow: transparent;
-  --tooltip-bg: #fbfdff;
-  --tooltip-edge: #8eaabd;
-  --normal: #23634f;
-  --normal-bg: #e1f0ea;
-  --normal-fill: #57ac91;
-  --watch: #81521a;
-  --watch-bg: #f6ead8;
-  --watch-fill: #d49d52;
-  --warning: #943f39;
-  --warning-bg: #f8e6e2;
-  --warning-fill: #d77869;
-  --plot-bg: #f9fcff;
-  --plot-grid: #d5e1eb;
-  --plot-axis: #6d8294;
-  --plot-label: #3f5468;
-  --plot-crosshair: #56768d;
-  --plot-actual: #506579;
-  --plot-model: #136b99;
-  --plot-charge: #08634e;
-  --plot-area-top: rgba(19, 107, 153, .22);
-  --plot-area-bottom: rgba(19, 107, 153, .03);
-  --plot-baseline: #926624;
-  --plot-future: #715d94;
-  --plot-limit: #a0443b;
-  --plot-limit-active: #822e28;
-  --plot-threshold: #a0443b;
-  font-family: "Geist", "Inter", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
-}
-
-:root[data-theme="grid"] {
+:root, :root[data-theme="grid"] {
   color-scheme: dark;
   --page: #030c1a;
   --panel: #081b38;
@@ -103,6 +49,7 @@
   --plot-limit: #ff9b99;
   --plot-limit-active: #ffb7a7;
   --plot-threshold: #ff9b99;
+  font-family: "Geist", "Inter", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -283,9 +230,23 @@ input[type="range"] { accent-color: var(--accent); }
 #fleet-page, .fleet-workspace { gap: 12px; }
 .fleet-workspace:has(> :is(#fleet-alerts, .fleet-shortfall):not([hidden])) {
   grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  align-items: stretch;
 }
-.fleet-status { align-self: start; }
-.fleet-status:has(> .station-summary:not([hidden])) { align-self: stretch; }
+.fleet-status {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+}
+#fleet-page:not(.station-mode) .fleet-status .fleet-summary {
+  flex: 1 1 auto;
+}
+.fleet-shortfall {
+  display: flex;
+  flex-direction: column;
+}
+.fleet-shortfall .fleet-extremes {
+  flex: 1 1 auto;
+}
 .fleet-alerts, .scada-panel {
   min-width: 0;
   padding: 10px 14px 12px;
@@ -600,9 +561,27 @@ input[type="range"] { accent-color: var(--accent); }
 }
 
 #detail-page { display: grid; gap: 15px; }
-.detail-workspace { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
+.detail-workspace { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: stretch; }
 .detail-workspace:not(:has(> .config-panel:not([hidden]))) { grid-template-columns: minmax(0, 1fr); }
+.detail-workspace > :is(.chart-panel, .config-panel) {
+  display: flex;
+  flex-direction: column;
+}
+.detail-workspace .chart-frame {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+.detail-workspace #main-chart {
+  flex: 1 1 auto;
+}
+.detail-workspace .config-panel form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
 .detail-workspace .config-panel .form-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.detail-workspace .config-panel .form-fields > :last-child { grid-column: 1 / -1; }
 .back-button { justify-self: start; }
 #hierarchy-nav:not([hidden]) ~ #detail-page .back-button { display: none; }
 .detail-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
@@ -1060,27 +1039,45 @@ noscript:has(.runtime-status) + #runtime-status { display: none; }
     grid-template-rows: auto minmax(0, 1fr);
   }
   #fleet-page.station-mode > .fleet-insights {
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
   }
-  #fleet-page.station-mode :is(.fleet-alerts, .station-trend, #station-top) {
+  #fleet-page.station-mode :is(.fleet-alerts, .station-trend, #station-health) {
     display: flex;
     flex-direction: column;
+    min-height: 0;
   }
   .station-mode .alert-list {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    height: 0;
+    min-height: 180px;
     max-block-size: none;
+    overflow-y: auto;
     align-content: start;
   }
   .station-mode .station-chart-frame {
-    flex: 1 1 auto;
-    min-height: 168px;
+    position: relative;
+    flex: 1 1 0;
+    min-height: 180px;
   }
   .station-mode #station-chart {
+    position: absolute;
+    inset: 0;
+    width: 100%;
     height: 100%;
-    min-height: 168px;
+  }
+  .station-mode .thermal-grid {
+    max-block-size: 260px;
   }
   .station-mode #station-top {
     max-block-size: none;
+    overflow-y: visible;
+  }
+  .station-mode .health-distribution {
+    flex: 1 1 auto;
+    align-items: stretch;
+  }
+  .station-mode .health-bin {
+    grid-template-rows: auto minmax(56px, 1fr) auto;
   }
   .station-mode .fleet-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .station-mode .fleet-card { min-height: 0; padding: 8px; }
@@ -1110,10 +1107,10 @@ noscript:has(.runtime-status) + #runtime-status { display: none; }
   .station-mode .fleet-card .charge-led { margin-block: 2px 5px; }
   .station-mode .fleet-source { margin-bottom: 5px; }
   .station-mode .fleet-main { min-height: 50px; margin-block: 4px; }
-  .station-mode #station-chart { height: 100%; min-height: 156px; }
-  .station-mode .thermal-grid { max-block-size: clamp(110px, calc(100dvh - 650px), 222px); }
+  .station-mode .station-chart-frame { min-height: 164px; }
+  .station-mode .thermal-grid { max-block-size: 260px; }
   .station-mode .station-top-table :is(th, td) { padding-block: 4px; }
-  .station-mode .health-bin { grid-template-rows: auto 60px auto; }
+  .station-mode .health-bin { grid-template-rows: auto minmax(54px, 1fr) auto; }
 }
 
 @media (min-width: 1280px) and (max-height: 820px) {
