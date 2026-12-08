@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="grid">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>储能电池数字孪生监测系统</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="data.js" defer></script>
+  <script src="estimate.js" defer></script>
+  <script src="hierarchy.js" defer></script>
+  <script src="chart.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <header class="site-header console-header">
+    <div class="shell header-inner">
+      <div class="console-wing console-wing--left"><span>台架与静态估算监测</span></div>
+      <div class="console-title">
+        <strong>储能电池数字孪生监测系统</strong>
+        <span lang="en">BESS DIGITAL TWIN MONITOR</span>
+      </div>
+      <div class="header-actions console-wing console-wing--right">
+        <time id="system-clock" aria-label="本机系统时间"></time>
+        <span class="offline-indicator"><span aria-hidden="true"></span>离线数据</span>
+        <button id="theme-toggle" class="button theme-toggle" type="button" aria-pressed="true">
+          <span class="theme-icon" aria-hidden="true"></span><span id="theme-label">切至浅色</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="shell main-content" tabindex="-1">
+    <noscript><p class="runtime-status" data-state="error">此页面需要 JavaScript 才能加载本地数据和图表。请启用后重新打开。</p></noscript>
+    <p id="runtime-status" class="runtime-status" role="status" data-state="loading">正在加载本地台架数据和参数估算…</p>
+
+    <div id="dashboard" hidden>
+      <nav id="hierarchy-nav" aria-label="电池层级导航" hidden>
+        <button id="hierarchy-back" class="button" type="button" hidden><span aria-hidden="true">←</span>返回上一级</button>
+        <div id="breadcrumbs"></div>
+      </nav>
+
+      <section id="fleet-page" aria-labelledby="fleet-title">
+        <div class="fleet-workspace">
+          <section class="fleet-status scada-panel" aria-labelledby="fleet-status-title">
+            <h2 id="fleet-status-title" class="panel-heading">状态统计 <span class="panel-label" lang="en">STATUS</span></h2>
+            <dl class="fleet-summary">
+              <div><dt id="fleet-total-label">电池总数</dt><dd id="fleet-total">—</dd></div>
+              <div data-state="normal"><dt>状态正常</dt><dd id="fleet-normal">—</dd></div>
+              <div data-state="watch"><dt>容量偏低</dt><dd id="fleet-watch">—</dd></div>
+              <div data-state="warning"><dt>建议维护</dt><dd id="fleet-warning">—</dd></div>
+            </dl>
+            <div id="station-summary" class="station-summary" hidden>
+              <dl id="station-gauge" class="station-gauge"><div><dt>全站平均电量</dt><dd id="station-soc">—</dd></div></dl>
+              <dl class="station-metrics" aria-label="全站运行汇总">
+                <div><dt>平均健康度</dt><dd id="station-soh">—</dd><dd id="station-health-led" class="charge-led" aria-hidden="true"></dd></div>
+                <div><dt>监测电芯</dt><dd id="station-cells">—</dd></div>
+              </dl>
+            </div>
+          </section>
+          <section id="fleet-alerts" class="fleet-alerts scada-panel" aria-labelledby="alerts-title" hidden>
+            <h2 id="alerts-title" class="section-heading panel-heading">异常定位 <span class="panel-label" lang="en">ALARM</span></h2>
+            <div id="alert-list" class="alert-list"></div>
+          </section>
+          <section id="fleet-shortfall" class="fleet-shortfall scada-panel" aria-labelledby="fleet-shortfall-title" hidden>
+            <h2 id="fleet-shortfall-title" class="panel-heading">当前短板</h2>
+            <dl id="fleet-extremes" class="fleet-extremes"></dl>
+          </section>
+        </div>
+        <div class="fleet-center">
+          <section class="fleet-equipment scada-panel" aria-labelledby="fleet-title">
+            <header class="page-heading panel-heading">
+              <h1 id="fleet-title" tabindex="-1">电池簇总览</h1>
+              <span class="panel-label station-label" lang="en">CLUSTER OVERVIEW</span>
+              <button id="add-battery" class="button primary" type="button" aria-haspopup="dialog" hidden>
+                <span class="plus-icon" aria-hidden="true"></span>添加电芯
+              </button>
+            </header>
+            <div class="fleet-toolbar">
+              <div id="fleet-filter" class="fleet-filter" role="group" aria-label="按状态筛选">
+                <button type="button" data-filter="all" aria-pressed="true" aria-controls="fleet-grid">全部</button>
+                <button type="button" data-filter="abnormal" aria-pressed="false" aria-controls="fleet-grid">仅看异常</button>
+              </div>
+              <p id="fleet-filter-status" class="sr-only" role="status"></p>
+            </div>
+            <div id="fleet-grid" class="fleet-grid"></div>
+          </section>
+          <section id="station-trend" class="scada-panel station-trend" aria-labelledby="station-trend-title" hidden>
+            <h2 id="station-trend-title" class="panel-heading">全站容量衰减趋势 <span class="panel-label" lang="en">CAPACITY TREND</span></h2>
+            <div id="station-chart-legend" class="chart-legend" aria-label="曲线图例"></div>
+            <div class="chart-frame station-chart-frame">
+              <canvas id="station-chart" aria-describedby="station-trend-note">当前浏览器无法显示趋势图。</canvas>
+              <div id="station-chart-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+            <p id="station-trend-note" class="chart-context"></p>
+          </section>
+        </div>
+        <aside id="fleet-insights" class="fleet-insights" aria-label="电芯分布与短板" hidden>
+          <section id="station-thermal" class="scada-panel" aria-labelledby="thermal-title">
+            <h2 id="thermal-title" class="panel-heading">电芯温度分布 <span class="panel-label" lang="en">THERMAL</span></h2>
+            <div id="thermal-grid" class="thermal-grid"></div>
+            <p class="thermal-note chart-context">平均工作温度 · 灰色为无数据</p>
+          </section>
+          <section id="station-top" class="scada-panel" aria-labelledby="station-top-title">
+            <h2 id="station-top-title" class="panel-heading">电芯短板排行 <span class="panel-label" lang="en">TOP 5</span></h2>
+            <table class="station-top-table" aria-labelledby="station-top-title">
+              <thead><tr><th scope="col">编号</th><th scope="col">健康度</th><th scope="col">电量</th><th scope="col">状态</th></tr></thead>
+              <tbody id="station-top-body"></tbody>
+            </table>
+          </section>
+          <section id="station-health" class="scada-panel" aria-labelledby="station-health-title">
+            <h2 id="station-health-title" class="panel-heading">健康度分布 <span class="panel-label" lang="en">HEALTH</span></h2>
+            <div id="health-distribution" class="health-distribution"></div>
+          </section>
+        </aside>
+      </section>
+
+      <section id="detail-page" aria-labelledby="battery-title" hidden>
+        <button id="back-to-fleet" class="button back-button" type="button"><span aria-hidden="true">←</span>返回总览</button>
+        <header class="detail-heading">
+          <div class="detail-tags">
+            <span id="battery-state" class="fleet-badge"></span>
+            <span id="battery-source" class="source-tag"></span>
+          </div>
+          <h1 id="battery-title"></h1>
+          <p id="battery-context" class="page-context"></p>
+        </header>
+
+        <section id="cell-diagnosis" class="cell-diagnosis" aria-labelledby="diagnosis-title">
+          <h2 id="diagnosis-title" class="panel-heading"><span class="state-dot" aria-hidden="true"></span>状态诊断与建议</h2>
+          <div aria-live="polite">
+            <p id="diagnosis-reason" class="diagnosis-reason"></p>
+            <p id="diagnosis-advice" class="diagnosis-advice"></p>
+          </div>
+        </section>
+
+        <div class="result-cards" role="group" aria-label="切换趋势图">
+          <button class="result-card" type="button" data-view="soc" aria-controls="trend-panel" aria-pressed="true">
+            <span class="result-title">剩余电量</span>
+            <strong id="result-soc" class="result-value"></strong>
+            <span id="result-soc-note" class="result-note"></span>
+            <span id="result-soc-bar" class="charge-led" aria-hidden="true"></span>
+          </button>
+          <button class="result-card" type="button" data-view="cap" aria-controls="trend-panel" aria-pressed="false">
+            <span class="result-title">下次可用容量</span>
+            <strong id="result-cap" class="result-value"></strong>
+            <span id="result-cap-note" class="result-note"></span>
+          </button>
+          <button class="result-card" type="button" data-view="life" aria-controls="trend-panel" aria-pressed="false">
+            <span class="result-title">剩余循环寿命</span>
+            <strong id="result-life" class="result-value"></strong>
+            <span id="result-life-note" class="result-note"></span>
+          </button>
+        </div>
+
+        <div class="detail-workspace">
+          <section id="trend-panel" class="panel chart-panel" aria-labelledby="chart-title">
+            <header class="chart-heading panel-heading">
+              <div>
+                <h2 id="chart-title"></h2>
+                <p id="chart-context" class="chart-context"></p>
+              </div>
+              <div id="chart-legend" class="chart-legend" aria-label="曲线图例"></div>
+            </header>
+            <div class="chart-frame">
+              <canvas id="main-chart" aria-describedby="chart-context">当前浏览器无法显示趋势图。</canvas>
+              <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+            <div id="time-controls" class="time-controls" hidden>
+              <button id="time-play" class="button" type="button" aria-pressed="false">
+                <span class="play-icon" aria-hidden="true"></span><span id="time-play-label">播放</span>
+              </button>
+              <label for="time-range">放电进度</label>
+              <input id="time-range" type="range" min="0" max="1" value="0">
+              <span id="time-label"></span>
+            </div>
+          </section>
+
+          <section id="battery-config" class="panel config-panel" aria-labelledby="config-title" hidden>
+            <div class="config-heading panel-heading">
+              <div>
+                <h2 id="config-title">估算参数</h2>
+                <p class="chart-context">调整参数后自动更新估算。</p>
+              </div>
+              <button id="delete-battery" class="button danger" type="button" hidden>删除电芯</button>
+            </div>
+            <form id="edit-form">
+              <div class="form-fields" data-fields></div>
+              <p class="form-error" data-form-error role="status"></p>
+            </form>
+          </section>
+        </div>
+      </section>
+
+      <dialog id="add-dialog" aria-labelledby="add-title">
+        <form id="add-form">
+          <div class="config-heading">
+            <h2 id="add-title">添加电芯</h2>
+            <button id="close-add" class="button" type="button">取消</button>
+          </div>
+          <div class="form-fields" data-fields></div>
+          <p class="form-error" data-form-error role="status"></p>
+          <div class="form-actions"><button class="button primary" type="submit">添加并估算</button></div>
+        </form>
+      </dialog>
+
+      <template id="battery-fields">
+        <label class="field">电芯名称<input name="name" type="text" maxlength="36" required></label>
+        <label class="field">化学体系
+          <select name="chemistry" required><option value="LFP">磷酸铁锂 LFP</option><option value="NMC">三元锂 NMC</option></select>
+        </label>
+        <label class="field">额定容量（Ah）<input name="ratedAh" type="number" step="any" required></label>
+        <div class="field voltage-field">
+          <label class="field">静置单体电压（V）<input name="voltage" type="number" step="any" required></label>
+          <input type="range" step="0.001" data-voltage-range aria-label="调整静置单体电压">
+        </div>
+        <label class="field">已用循环（次）<input name="cycles" type="number" step="any" required></label>
+        <label class="field">平均工作温度（°C）<input name="temperature" type="number" step="any" required></label>
+        <label class="field">退役容量阈值（%）<input name="threshold" type="number" step="any" required></label>
+      </template>
+    </div>
+  </main>
+
+  <footer class="shell site-footer">
+    <span>城市配电数字孪生 · 储能电池设备状态监测</span>
+    <span>NASA / CALCE 台架数据与静态参数估算 · 纯离线运行</span>
+  </footer>
+
+  <script>
+    window.addEventListener('load', () => {
+      const status = document.getElementById('runtime-status');
+      if (!status.hidden && status.dataset.state === 'loading') {
+        status.dataset.state = 'error';
+        status.textContent = '页面未能启动。请完整解压交付文件，确认脚本与 index.html 位于同一目录，再重新打开。';
+      }
+    }, { once: true });
+  </script>
+</body>
+</html>
