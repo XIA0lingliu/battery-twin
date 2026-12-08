@@ -21,8 +21,8 @@
         <span lang="en">BESS DIGITAL TWIN MONITOR</span>
       </div>
       <div class="header-actions console-wing console-wing--right">
-        <time id="system-clock" aria-label="本机系统时间"></time>
-        <span class="offline-indicator"><span aria-hidden="true"></span>离线数据</span>
+        <time id="system-clock" aria-label="本机参考时间" title="本机参考时间（数据为离线归档回放）"></time>
+        <span class="offline-indicator" title="当前未接入现场实时数据，运行于台架归档与静态估算模式"><span aria-hidden="true"></span>离线回放模式</span>
         <button id="theme-toggle" class="button theme-toggle" type="button" aria-pressed="true">
           <span class="theme-icon" aria-hidden="true"></span><span id="theme-label">切至浅色</span>
         </button>
@@ -87,7 +87,13 @@
           </section>
           <section id="station-trend" class="scada-panel station-trend" aria-labelledby="station-trend-title" hidden>
             <h2 id="station-trend-title" class="panel-heading">全站容量衰减趋势 <span class="panel-label" lang="en">CAPACITY TREND</span></h2>
-            <div id="station-chart-legend" class="chart-legend" aria-label="曲线图例"></div>
+            <div class="station-trend-bar">
+              <div id="station-chart-legend" class="chart-legend" aria-label="曲线图例"></div>
+              <div id="trend-scope" class="fleet-filter trend-scope" role="group" aria-label="衰减趋势口径">
+                <button type="button" data-trend-scope="all" aria-pressed="true">全站均线</button>
+                <button type="button" data-trend-scope="replay" aria-pressed="false">仅台架实测</button>
+              </div>
+            </div>
             <div class="chart-frame station-chart-frame">
               <canvas id="station-chart" aria-describedby="station-trend-note">当前浏览器无法显示趋势图。</canvas>
               <div id="station-chart-tooltip" class="chart-tooltip" hidden></div>

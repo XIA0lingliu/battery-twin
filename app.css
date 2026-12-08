@@ -943,6 +943,18 @@ noscript:has(.runtime-status) + #runtime-status { display: none; }
   color: var(--accent);
   font-size: 11px;
 }
+.station-mode .station-trend-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+.station-mode .trend-scope button[aria-pressed] {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
 .station-mode .station-chart-frame { margin-block: 7px 4px; }
 .station-mode #station-chart {
   display: block;
@@ -1036,6 +1048,39 @@ noscript:has(.runtime-status) + #runtime-status { display: none; }
   #fleet-page.station-mode {
     --station-sidebar: clamp(220px, 23.5%, 380px);
     grid-template-columns: var(--station-sidebar) minmax(0, 1fr) var(--station-sidebar);
+    align-items: stretch;
+  }
+  #fleet-page.station-mode > :is(.fleet-workspace, .fleet-center, .fleet-insights) {
+    align-content: stretch;
+  }
+  #fleet-page.station-mode > .fleet-workspace {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #fleet-page.station-mode > .fleet-center {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #fleet-page.station-mode > .fleet-insights {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  #fleet-page.station-mode :is(.fleet-alerts, .station-trend, #station-top) {
+    display: flex;
+    flex-direction: column;
+  }
+  .station-mode .alert-list {
+    flex: 1 1 auto;
+    max-block-size: none;
+    align-content: start;
+  }
+  .station-mode .station-chart-frame {
+    flex: 1 1 auto;
+    min-height: 168px;
+  }
+  .station-mode #station-chart {
+    height: 100%;
+    min-height: 168px;
+  }
+  .station-mode #station-top {
+    max-block-size: none;
   }
   .station-mode .fleet-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .station-mode .fleet-card { min-height: 0; padding: 8px; }
@@ -1043,6 +1088,8 @@ noscript:has(.runtime-status) + #runtime-status { display: none; }
   .station-mode .battery-art--cluster { max-width: clamp(36px, 4vw, 58px); }
   .station-mode .fleet-charge { font-size: clamp(22px, 2.2vw, 38px); }
   .station-mode .fleet-badge { padding-inline: 4px; }
+  .station-mode .fleet-name { min-height: 2.7em; line-height: 1.35; }
+  .station-mode .fleet-source { min-height: 2.7em; line-height: 1.35; }
   .station-mode .fleet-metrics { gap: 4px; margin-bottom: 4px; }
   .station-mode .fleet-metric { padding: 4px; }
   .station-mode .fleet-metric > span { font-size: 11px; }
@@ -1063,7 +1110,7 @@ noscript:has(.runtime-status) + #runtime-status { display: none; }
   .station-mode .fleet-card .charge-led { margin-block: 2px 5px; }
   .station-mode .fleet-source { margin-bottom: 5px; }
   .station-mode .fleet-main { min-height: 50px; margin-block: 4px; }
-  .station-mode #station-chart { height: clamp(144px, calc(100dvh - 656px), 330px); }
+  .station-mode #station-chart { height: 100%; min-height: 156px; }
   .station-mode .thermal-grid { max-block-size: clamp(110px, calc(100dvh - 650px), 222px); }
   .station-mode .station-top-table :is(th, td) { padding-block: 4px; }
   .station-mode .health-bin { grid-template-rows: auto 60px auto; }

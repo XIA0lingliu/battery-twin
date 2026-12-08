@@ -8,7 +8,10 @@
   const keys = { units: 'battery-twin-fleet-v1', theme: 'battery-twin-theme' };
   const statusNames = { normal: '状态正常', watch: '容量偏低', warning: '建议维护' };
   const viewNames = { soc: '电量变化', cap: '容量衰减趋势', life: '寿命预测轨迹' };
-  const colours = { line: '--plot-model', charge: '--plot-charge', limit: '--plot-limit' };
+  const colours = {
+    line: '--plot-model', charge: '--plot-charge', limit: '--plot-limit',
+    actual: '--plot-actual', baseline: '--plot-baseline',
+  };
   const fmt = (n, digits = 0) => Number.isFinite(n) ? n.toLocaleString('zh-CN', {
     minimumFractionDigits: digits, maximumFractionDigits: digits,
   }) : '—';
@@ -210,26 +213,46 @@
     if (unit.type === 'replay') {
       const { cell, cycle, record, run, life } = unit;
       if (view === 'soc') return {
-        title: '电量变化', note: '第 ' + cycle + ' 次放电 · 公开台架结果回放',
+        title: '电量变化', note: '第 ' + cycle + ' 次放电 · 公开台架结果回放（点击图例可显隐曲线）',
         cursor: record.time[unit.sample],
         chart: { xLabel: '放电时间', xUnit: '分钟', yLabel: '剩余电量', yUnit: '%', xDigits: 2, yDigits: 1,
-          yDomain: [0, 100], cursorMarker: '估计电量', series: [series('估计电量', record.time, record.model, colours.charge)] },
+          yDomain: [0, 100], cursorMarker: '估计电量', series: [
+            series('估计电量', record.time, record.model, colours.charge),
+            series('实测真值', record.time, record.actual, colours.actual, true),
+            series('对照 (' + run.metrics.soc.baseline + ')', record.time, record.baseline, colours.baseline, true),
+          ] },
       };
-      if (view === 'cap') return {
-        title: viewNames.cap, note: '横轴为完成放电的次数。曲线来自归档的下一次放电容量预测。',
-        cursor: run.cap.model[cycle + 1 - run.cap.start] == null ? null : cycle + 1,
-        chart: { xLabel: '循环次数', xUnit: '次', yLabel: '可用容量', yUnit: 'Ah', xDigits: 0, yDigits: 3,
-          cursorMarker: '预测容量', series: [series('预测容量', seq(run.cap.model.length, run.cap.start), run.cap.model)] },
-      };
+      if (view === 'cap') {
+        const cycles = seq(run.cap.model.length, run.cap.start);
+        return {
+          title: viewNames.cap, note: '横轴为完成放电的次数。含模型预测、实测容量与最佳对照曲线（点击图例可显隐）。',
+          cursor: run.cap.model[cycle + 1 - run.cap.start] == null ? null : cycle + 1,
+          chart: { xLabel: '循环次数', xUnit: '次', yLabel: '可用容量', yUnit: 'Ah', xDigits: 0, yDigits: 3,
+            cursorMarker: '预测容量', series: [
+              series('预测容量', cycles, run.cap.model),
+              series('实测容量', cycles, run.cap.actual, colours.actual, true),
+              series('对照 (' + run.metrics.cap.baseline + ')', cycles, run.cap.baseline, colours.baseline, true),
+            ] },
+        };
+      }
       const limit = Math.min(life.horizon, life.model == null ? life.horizon : life.model + Math.max(12, Math.ceil(life.model * .12)));
-      const forecast = run.life.origins[life.origin].model.slice(0, limit);
+      const originRun = run.life.origins[life.origin];
+      const forecast = originRun.model.slice(0, limit);
       const y = [cell.capacity[life.origin - 1], ...forecast];
       const x = seq(y.length, life.origin);
+      const baseY = [cell.capacity[life.origin - 1], ...originRun.baseline.slice(0, limit)];
+      const actualY = cell.capacity.slice(life.origin - 1, life.origin - 1 + x.length);
+      const actualX = seq(actualY.length, life.origin);
       return {
         title: viewNames.life,
-        note: '从第 ' + life.origin + ' 次开始外推，退役红线为额定容量的 ' + life.percentage + '%。',
+        note: '从第 ' + life.origin + ' 次开始外推，退役红线为额定容量的 ' + life.percentage + '%（点击图例可显隐曲线）。',
         chart: { xLabel: '循环次数', xUnit: '次', yLabel: '可用容量', yUnit: 'Ah', xDigits: 0, yDigits: 3,
-          series: [series('预测轨迹', x, y), redline(x, life.threshold)],
+          series: [
+            series('预测轨迹', x, y),
+            series('实测容量', actualX, actualY, colours.actual, true),
+            series('对照 (' + run.metrics.life.baseline + ')', x, baseY, colours.baseline, true),
+            redline(x, life.threshold),
+          ],
           annotations: retirementNote(unit.retired || life.model == null ? null : life.origin + life.model, life.threshold) },
       };
     }
@@ -398,6 +421,7 @@
     const grid = $('fleet-grid');
     const filters = new Map();
     const filterButtons = [...$('fleet-filter').querySelectorAll('button')];
+    const trendButtons = [...$('trend-scope').querySelectorAll('button')];
     const edit = $('edit-form');
     const add = $('add-form');
     const dialog = $('add-dialog');
@@ -405,6 +429,7 @@
     const timeButton = $('time-play');
     const viewButtons = [...document.querySelectorAll('button[data-view]')];
     let route = { cluster: null, pack: null, id: null, view: 'soc' };
+    let trendScope = 'all';
     let stationChart;
     let renderedHash;
     let playback = null;
@@ -538,8 +563,15 @@
 
     function renderStationTrend() {
       stationChart ??= new window.BatteryChart($('station-chart'), $('station-chart-tooltip'), $('station-chart-legend'));
-      const trend = stationCapacity(devices.values());
-      const basis = '各电芯容量除以自身额定容量后等权平均';
+      for (const button of trendButtons) button.setAttribute('aria-pressed', String(button.dataset.trendScope === trendScope));
+      const pool = trendScope === 'replay'
+        ? [...devices.values()].filter(unit => unit.type === 'replay')
+        : [...devices.values()];
+      const trend = stationCapacity(pool);
+      const basis = trendScope === 'replay'
+        ? '仅台架实测回放电芯（CNN-LSTM 模型）额定容量占比均值'
+        : '各电芯容量除以自身额定容量后等权平均';
+      const lineName = trendScope === 'replay' ? '台架电芯平均容量' : '全站平均容量';
       if (!trend) {
         stationChart.setData(null);
         $('station-trend-note').textContent = '暂无可绘制的共同有效循环区间（至少需要连续两次循环） · ' +
@@ -548,9 +580,9 @@
       }
       const { x, y } = trend;
       stationChart.setData({ presentation: true, xLabel: '循环次数', xUnit: '次', yLabel: '额定容量占比', yUnit: '%',
-        xDigits: 0, yDigits: 1, series: [series('全站平均容量', x, y), redline(x, 80, '80% 退役红线')] });
+        xDigits: 0, yDigits: 1, series: [series(lineName, x, y), redline(x, 80, '80% 退役红线')] });
       $('station-trend-note').textContent = '共同区间 第 ' + fmt(x[0]) + '–' + fmt(x.at(-1)) + ' 次循环 · ' +
-        basis + ' · 纳入 ' + fmt(devices.size) + ' 节电芯';
+        basis + ' · 纳入 ' + fmt(pool.length) + ' 节电芯';
     }
 
     function renderFleet() {
@@ -854,6 +886,12 @@
       if (!button || button.getAttribute('aria-pressed') === 'true') return;
       filters.set(filterKey(), button.dataset.filter);
       renderFleet();
+    });
+    $('trend-scope').addEventListener('click', event => {
+      const button = event.target.closest('button[data-trend-scope]');
+      if (!button || button.getAttribute('aria-pressed') === 'true') return;
+      trendScope = button.dataset.trendScope;
+      renderStationTrend();
     });
     grid.addEventListener('click', event => {
       const button = event.target.closest('button[data-battery]');
