@@ -5,9 +5,12 @@
   const data = window.BATTERY_DATA;
   const model = window.BatteryEstimator;
   const hierarchy = window.BatteryHierarchy;
+  const reports = window.BATTERY_REPORTS;
   const keys = { units: 'battery-twin-fleet-v1' };
   const statusNames = { normal: '状态正常', watch: '容量偏低', warning: '建议维护' };
-  const viewNames = { soc: '电量变化', cap: '容量衰减趋势', life: '寿命预测轨迹' };
+  const viewNames = { soc: '电量变化', cap: '容量衰减趋势', life: '寿命预测轨迹', thermal: '热安全与温升残差' };
+  const clusterColors = ['#00e5ff', '#00e676', '#ffca28', '#b388ff', '#40c4ff'];
+  const clusterStates = { normal: '正常', watch: '需关注', warning: '建议维护' };
   const colours = {
     line: '--plot-model', charge: '--plot-charge', limit: '--plot-limit',
     actual: '--plot-actual', baseline: '--plot-baseline',
@@ -80,11 +83,27 @@
   }
 
   function snapshot(unit) {
-    if (unit.type === 'replay') return { ...unit, soc: unit.record.model[unit.sample], threshold: unit.life.percentage };
-    return { ...unit.estimate, threshold: unit.params.threshold, temperature: unit.params.temperature };
+    if (unit.type === 'archive') return unit.info;
+    if (unit.type === 'replay') return { ...unit, soc: unit.record.model[unit.sample], threshold: unit.life.percentage,
+      rated: unit.cell.rated, cycles: unit.cycle };
+    return { ...unit.estimate, threshold: unit.params.threshold, temperature: unit.params.temperature, voltage: unit.params.voltage,
+      rated: unit.params.ratedAh, cycles: unit.params.cycles };
+  }
+
+  function archiveUnit(cell) {
+    const trace = cell.reportTrace ? reports.datasets[cell.reportTrace] : null;
+    const field = cell.reportCell ? reports.bess[cell.reportCell] : null;
+    const threshold = trace?.metrics.rulThreshold ?? 80;
+    const retired = Boolean(trace && trace.soh <= threshold);
+    return {
+      id: cell.id, name: cell.name, type: 'archive', trace, field,
+      info: { soc: trace?.soc ?? null, soh: trace?.soh ?? null, cycles: trace?.cycles ?? null,
+        remaining: trace?.remaining ?? null, threshold, retired, state: retired ? 'warning' : 'normal' },
+    };
   }
 
   function diagnosisCopy(info, unit) {
+    if (unit.field) return { reason: '本条归档记录含单芯电压快照。', advice: '单芯健康度与温度暂无同步记录。' };
     const { reason, advice } = hierarchy.diagnose(info);
     const finding = reason.replace(/健康度已(?:列|到)或低于退役阈值/, '健康度已达到或低于退役阈值')
       .replaceAll('，且', '，');
@@ -156,12 +175,17 @@
     button.type = 'button';
     button.dataset.battery = unit.id;
     button.dataset.state = info.state;
+    if (unit.field) {
+      button.append(element('h3', 'fleet-name', info.label), element('strong', 'fleet-charge',
+        fmt(unit.field.voltageSample.voltage, 3) + ' V'), element('p', 'fleet-source', '归档单芯电压 · ' + unit.field.voltageSample.date));
+      return button;
+    }
     const header = element('div', 'fleet-top');
     header.append(element('span', 'fleet-index', '电量'),
       element('span', 'fleet-badge', statusNames[info.state]));
     const body = element('div', 'fleet-main');
     body.append(batteryArt('cell', info.soc), element('strong', 'fleet-charge', fmt(info.soc, 1) + '%'));
-    const source = unit.type === 'replay' ? '深度学习模型 · 台架回放' :
+    const source = unit.type === 'archive' ? '数据归档' : unit.type === 'replay' ? '深度学习模型 · 台架回放' :
       '静态参数估算 · ' + unit.params.chemistry;
     button.append(header, body, chargeLeds(info.soc), element('h3', 'fleet-name', info.label), element('p', 'fleet-source', source),
       element('p', 'fleet-caption', '下次 ' + capacityLabel(info) + ' · ' + lifeSummary(info)));
@@ -192,6 +216,40 @@
     return button;
   }
 
+  function drawCluster({ item, info }) {
+    const card = element('button', 'fleet-card cluster-card');
+    card.type = 'button';
+    card.dataset.battery = item.id;
+    card.dataset.state = info.state;
+    const header = element('div', 'fleet-top');
+    header.append(element('span', 'fleet-index', rackCode(item.id)),
+      element('span', 'fleet-badge', clusterStates[info.state]));
+    const health = element('div', 'fleet-main');
+    health.append(element('span', 'fleet-index', '整簇健康度'),
+      element('strong', 'fleet-charge', percentLabel(info.soh)));
+    const metrics = element('dl', 'cluster-mini');
+    for (const [label, value] of [
+      ['SOC', percentLabel(info.soc)],
+      ['已循环', Number.isFinite(info.cycles) ? fmt(info.cycles) + ' 次' : '暂无数据'],
+      ['预计剩余', clusterRemainingLabel(info)],
+    ]) {
+      const entry = element('div', '');
+      entry.append(element('dt', '', label), element('dd', '', value));
+      metrics.append(entry);
+    }
+    const opening = item.name.indexOf('（');
+    const name = element('h3', 'fleet-name', opening < 0 ? item.name : item.name.slice(0, opening));
+    if (opening >= 0) name.append(element('span', 'cluster-qualifier', item.name.slice(opening)));
+    card.append(header, name, health, chargeLeds(info.soh), metrics);
+    return card;
+  }
+
+  function clusterRemainingLabel(info) {
+    if (!Number.isFinite(info.remaining)) return '暂无预测';
+    const prefix = info.lowerBound ? '≥ ' : info.projected ? '约 ' : '';
+    return prefix + fmt(info.lowerBound ? Math.floor(info.remaining) : info.remaining) + ' 次';
+  }
+
   function cellMatrix(cells, scope) {
     const matrix = element('span', 'cell-matrix');
     const counts = { normal: 0, watch: 0, warning: 0 };
@@ -210,6 +268,20 @@
   }
 
   function chartsFor(unit, view) {
+    if (view === 'thermal') return thermalChart();
+    if (unit.type === 'archive') {
+      const trace = unit.trace;
+      const title = view === 'soc' ? '归档荷电状态' : '容量退化记录';
+      if (view === 'soc' || !trace) {
+        return { title, note: view === 'soc' && Number.isFinite(unit.info.soc) ?
+          '归档荷电状态 ' + percentLabel(unit.info.soc) + '。暂无逐次荷电状态轨迹。' : '归档中暂无该项电芯时序。',
+          chart: { series: [] } };
+      }
+      const line = comparisonSeries('实测容量占比', trace, colours.line);
+      return { title, note: trace.note,
+        chart: { xLabel: '循环次数', xUnit: '次', yLabel: '额定容量占比', yUnit: '%', xDigits: 0, yDigits: 1,
+          series: view === 'life' ? trendSeriesWithLimit(line, trace.metrics.rulThreshold) : [line] } };
+    }
     if (unit.type === 'replay') {
       const { cell, cycle, record, run, life } = unit;
       if (view === 'soc') return {
@@ -282,6 +354,69 @@
     return series(label, x, x.map(() => limit), colours.limit, true);
   }
 
+  function trendSeriesWithLimit(line, limit) {
+    return [line, redline(line.x, limit, limit + '% 退役红线')];
+  }
+
+  function interpolate(x0, y0, x1, y1, x) {
+    return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+  }
+
+  function comparisonSeries(name, trace, color, dashed = false) {
+    const first = Math.ceil(trace.x[0]);
+    const last = Math.floor(trace.x.at(-1));
+    const cycles = seq(last - first + 1, first);
+    let index = 0;
+    const health = cycles.map(cycle => {
+      while (trace.x[index + 1] <= cycle) index++;
+      return trace.x[index] === cycle ? trace.y[index] :
+        interpolate(trace.x[index], trace.y[index], trace.x[index + 1], trace.y[index + 1], cycle);
+    });
+    return series(name, cycles, health, color, dashed);
+  }
+
+  function reportProjection(report) {
+    const base = reports.lfp.curves[reports.lfp.referenceId];
+    const anchor = base.y.findIndex(value => value <= report.soh);
+    if (anchor <= 0) return null;
+    const start = interpolate(base.y[anchor - 1], base.x[anchor - 1], base.y[anchor], base.x[anchor], report.soh);
+    const next = base.x[anchor] > start ? anchor : anchor + 1;
+    return { x: [0, ...base.x.slice(next).map(cycle => cycle - start)],
+      y: [report.soh, ...base.y.slice(next)], remaining: Math.max(0, Math.ceil(base.reportHits[80] - start)) };
+  }
+
+  function thermalChart() {
+    const t = reports.thermal;
+    const index = t.x.indexOf(t.warningMinute);
+    const staticIndex = t.x.indexOf(t.staticMinute);
+    const dataSeries = [
+      series('正常温升基线', t.x, t.baseline, '#00e676'),
+      { ...series('微短路仿真温升', t.x, t.y, '#00e5ff'), width: 2.2, glow: true },
+    ];
+    if (staticIndex < 0) {
+      dataSeries.push(series('仿真外推', [t.x.at(-1), t.staticMinute],
+        [t.y.at(-1), t.staticTemp], '#00e5ff', true));
+    }
+    const warningX = seq(t.staticMinute - t.x[0] + 1, t.x[0]);
+    const warningY = warningX.map((_, i) => (t.baseline[i] ?? t.baseline.at(-1)) + t.threshold);
+    dataSeries.push({
+      ...series('3σ 残差警戒线', warningX, warningY, '#ffca28', true), endLabel: '3σ 警戒线',
+    });
+    return {
+      title: '热安全与温升残差',
+      note: '正常基线按 28 ℃ 稳态假设绘制。仿真从第 10 分钟起以 0.45 ℃/min 升温。TCN-LSTM 验证 MAE ' +
+        fmt(t.mae, 3) + ' ℃，σ ' + fmt(t.sigma, 3) + ' ℃。第 ' + t.staticMinute +
+        ' 分钟为按斜率外推的首个越线整分，仿真预警提前 ' + (t.staticMinute - t.warningMinute) + ' 分钟。',
+      chart: { xLabel: '时间', xUnit: 'min', yLabel: '温度', yUnit: '℃', xDigits: 0, yDigits: 2,
+        series: dataSeries, annotations: [
+          { type: 'point', x: t.warningMinute, y: t.y[index], color: '#ffca28', radius: 6, ring: true, strokeWidth: 2.2,
+            label: '3σ 预警 · 第 ' + t.warningMinute + ' 分钟 · ' + fmt(t.y[index], 2) + ' ℃' },
+          { type: 'point', x: t.staticMinute, y: t.staticTemp, color: '#ff5252', radius: 5, ring: true, strokeWidth: 1.8,
+            label: '45 ℃ 静态阈值 · 第 ' + t.staticMinute + ' 分钟' },
+        ] },
+    };
+  }
+
   function stationCapacity(devices) {
     const tracks = [];
     let first = -Infinity;
@@ -293,7 +428,7 @@
       if (!Number.isFinite(rated) || rated <= 0 || !line.x.length) return null;
       first = Math.max(first, Math.ceil(line.x[0]));
       last = Math.min(last, Math.floor(line.x.at(-1)));
-      tracks.push({ ...line, rated, archive, index: 0 });
+      tracks.push({ rated, archive, capacityAt: unit.estimate?.capacityAt });
     }
     if (!tracks.length || last <= first) return null;
 
@@ -303,26 +438,18 @@
     let bestLength = 0;
     for (let cycle = first; cycle <= last; cycle++) {
       let sum = 0;
+      let ratedSum = 0;
       for (const track of tracks) {
-        const { x, y, rated, archive } = track;
-        let value;
-        if (archive) {
-          value = y[cycle - archive.start];
-        } else {
-          while (x[track.index + 1] <= cycle) track.index++;
-          const i = track.index;
-          if (x[i] === cycle) value = y[i];
-          else if (x[i] < cycle && cycle < x[i + 1] && Number.isFinite(y[i]) && Number.isFinite(y[i + 1])) {
-            value = y[i] + (y[i + 1] - y[i]) * (cycle - x[i]) / (x[i + 1] - x[i]);
-          }
-        }
+        const { rated, archive, capacityAt } = track;
+        const value = archive ? archive.model[cycle - archive.start] : capacityAt(cycle);
         if (!Number.isFinite(value)) {
           sum = NaN;
           break;
         }
-        sum += value / rated * 100;
+        sum += value;
+        ratedSum += rated;
       }
-      averages.push(sum / tracks.length);
+      averages.push(sum / ratedSum * 100);
       if (!Number.isFinite(sum)) {
         start = averages.length;
       } else if (averages.length - start > bestLength) {
@@ -345,6 +472,7 @@
     if (data?.schemaVersion !== 1 || typeof model?.estimate !== 'function' || typeof window.BatteryChart !== 'function' ||
         !hierarchy?.clusters || !hierarchy.clusterArt || typeof hierarchy.cellCode !== 'function' ||
         typeof hierarchy.extremes !== 'function' || typeof hierarchy.diagnose !== 'function' ||
+        !reports?.bess || !reports?.thermal || !reports?.lfp || !reports?.datasets || !hierarchy.aggregateCluster ||
         !data.cells?.B0005 || !data.cells?.CS2_38) {
       throw new Error('交付文件缺失或数据版本不兼容。请完整解压后重新打开 index.html。');
     }
@@ -383,6 +511,7 @@
           locateCell(cell.id, cluster, pack);
           if (cell.legacyName) legacyNames.set(cell.id, cell.legacyName);
           if (cell.params) devices.set(cell.id, staticUnit(cell.id, { ...cell.params, name: cell.name }, false));
+          else if (cell.reportTrace || cell.reportCell) devices.set(cell.id, archiveUnit(cell));
           else devices.get(cell.id).name = cell.name;
         }
       }
@@ -405,8 +534,11 @@
         const name = builtin && params?.name === legacyNames.get(id) ? preset.name : params?.name;
         const unit = staticUnit(id, { ...params, name }, !builtin);
         if (!builtin) {
-          const cluster = clusters.find(item => item.id === saved.cluster) ?? clusters[unit.params.chemistry === 'NMC' ? 2 : 1];
-          const pack = cluster.packs.find(item => item.id === saved.pack) ?? cluster.packs[0];
+          const legacyBess = inventory?.layoutVersion !== 2 && ['cluster-4', 'cluster-5'].includes(saved.cluster);
+          const clusterId = legacyBess ? 'cluster-5' : saved.cluster;
+          const cluster = clusters.find(item => item.id === clusterId) ?? clusters[unit.params.chemistry === 'NMC' ? 2 : 1];
+          const packId = legacyBess && saved.cluster === 'cluster-5' && saved.pack === 'pack-1' ? 'pack-2' : saved.pack;
+          const pack = cluster.packs.find(item => item.id === packId) ?? cluster.packs[0];
           locateCell(id, cluster, pack, saved.sequence);
         }
         devices.set(id, unit);
@@ -421,7 +553,6 @@
     const grid = $('fleet-grid');
     const filters = new Map();
     const filterButtons = [...$('fleet-filter').querySelectorAll('button')];
-    const trendButtons = [...$('trend-scope').querySelectorAll('button')];
     const edit = $('edit-form');
     const add = $('add-form');
     const dialog = $('add-dialog');
@@ -429,8 +560,10 @@
     const timeButton = $('time-play');
     const viewButtons = [...document.querySelectorAll('button[data-view]')];
     let route = { cluster: null, pack: null, id: null, view: 'soc' };
-    let trendScope = 'all';
     let stationChart;
+    let comparisonChart;
+    let editFrame;
+    let timeFrame;
     let renderedHash;
     let playback = null;
     let nextId = 0;
@@ -442,7 +575,7 @@
         const { cluster, pack, sequence } = parents.get(unit.id);
         return { id: unit.id, params: unit.params, cluster: cluster.id, pack: pack.id, sequence };
       });
-      if (!save(keys.units, JSON.stringify({ units, issued: Object.fromEntries(issued) }))) {
+      if (!save(keys.units, JSON.stringify({ layoutVersion: 2, units, issued: Object.fromEntries(issued) }))) {
         status('当前浏览器无法保存录入信息，此次打开期间仍可使用。', 'warning');
       } else {
         status('');
@@ -453,30 +586,19 @@
       return [route.cluster?.id, route.pack?.id].join('/');
     }
 
-    function renderAlerts(cells) {
+    function renderAlerts(groups) {
       const list = $('alert-list');
-      const alerts = cells
-        .filter(info => info.state !== 'normal')
-        .sort((a, b) => Number(b.state === 'warning') - Number(a.state === 'warning'));
-      if (!alerts.length) {
-        list.replaceChildren(element('p', 'alerts-clear', '当前数据下，全站电芯运行状态良好'));
-        return;
-      }
-      list.replaceChildren(...alerts.map(info => {
-        const link = element('button', 'alert-link');
-        link.type = 'button';
-        link.dataset.state = info.state;
-        link.title = [info.cluster.name, info.pack.name, info.label].join(' › ');
-        const dot = element('span', 'state-dot');
-        dot.setAttribute('aria-hidden', 'true');
-        const copy = element('span', 'alert-copy');
-        const code = hierarchy.cellCode(info.cluster, info.pack, info.sequence);
-        copy.append(element('span', 'alert-path', [rackCode(info.cluster.id), info.pack.name.split('（')[0], code].join(' › ')),
-          element('span', 'alert-reason', diagnosisCopy(info, info.unit).reason));
-        link.append(dot, copy, element('span', 'alert-locate', '定位 →'));
-        link.addEventListener('click', () => navigate({ cluster: info.cluster, pack: info.pack, id: info.unit.id }));
-        return link;
-      }));
+      const alerts = groups.filter(({ info }) => info.state !== 'normal')
+        .sort((a, b) => Number(b.info.state === 'warning') - Number(a.info.state === 'warning'));
+      list.replaceChildren(...(alerts.length ? alerts.map(({ item, info }) => {
+        const button = element('button', 'alert-link');
+        button.type = 'button';
+        button.dataset.state = info.state;
+        button.append(element('span', 'alert-copy', item.name.split('（')[0] + ' · ' + clusterStates[info.state]),
+          element('span', 'alert-locate', '定位 →'));
+        button.addEventListener('click', () => navigate({ cluster: item }));
+        return button;
+      }) : [element('p', 'alerts-clear', '当前电池簇状态良好')]));
     }
 
     function renderExtremes(cells, showPack) {
@@ -491,85 +613,161 @@
         group.append(reading);
         return group;
       };
+      const weakest = hierarchy.aggregate(cells).weakest;
+      const shortest = element('div', '');
+      shortest.append(element('dt', '', '最短剩余循环'), element('dd', '',
+        weakest ? lifeLabel(weakest) + ' · ' + weakest.label : '暂无记录'));
       $('fleet-extremes').replaceChildren(extreme('最低电量', 'soc', '%', 1), extreme('最低健康度', 'soh', '%', 1),
-        extreme('最高温度（已录入均温）', 'temperature', ' °C', 1));
+        extreme('最高温度（已录入均温）', 'temperature', ' °C', 1), shortest);
     }
 
-    function renderStation(groups, cells, soc, soh) {
+    function renderStation(groups) {
+      const { soc, soh } = hierarchy.aggregate(groups.map(({ info }) => info));
+      $('station-soc').textContent = percentLabel(soc);
+      $('station-soc').title = '有荷电状态记录的归档快照等权平均，各数据集评估时点各异';
+      $('station-soh').textContent = percentLabel(soh);
+      $('station-cells').textContent = fmt(groups.length);
       $('station-gauge').style.setProperty('--gauge', (Number.isFinite(soc) ? Math.min(100, Math.max(0, soc)) : 0) + '%');
       updateLeds($('station-health-led'), soh);
 
-      $('thermal-grid').replaceChildren(...groups.map(({ item, packs }) => {
-        const group = element('div', 'thermal-group');
-        const tiles = element('div', 'thermal-cells');
-        for (const { cluster, pack, sequence, unit, temperature } of packs.flatMap(entry => entry.cells)) {
-          const missing = !Number.isFinite(temperature);
-          const reading = missing ? '无数据' : fmt(temperature, 1) + ' °C';
-          const tile = element('button', 'thermal-cell', reading);
-          tile.type = 'button';
-          tile.title = hierarchy.cellCode(cluster, pack, sequence) + ' · 平均工作温度 ' + reading;
-          tile.setAttribute('aria-label', tile.title);
-          if (missing) tile.dataset.missing = 'true';
-          else {
-            const heat = Math.min(1, Math.max(0, (temperature - 20) / 20));
-            tile.style.setProperty('--heat-color', 'hsl(' + (195 - 185 * heat) + ' 85% 55%)');
-          }
-          tile.addEventListener('click', () => navigate({ cluster, pack, id: unit.id }));
-          tiles.append(tile);
-        }
-        group.append(element('span', 'thermal-rack', rackCode(item.id)), tiles);
-        return group;
-      }));
-
-      const ranked = cells.filter(info => Number.isFinite(info.soh)).sort((a, b) => a.soh - b.soh);
-      $('station-top-body').replaceChildren(...ranked.slice(0, 5).map(info => {
-        const row = element('tr', '');
-        const state = element('td', '', statusNames[info.state]);
-        row.dataset.state = info.state;
-        state.dataset.state = info.state;
-        row.append(element('td', '', hierarchy.cellCode(info.cluster, info.pack, info.sequence)),
-          element('td', '', percentLabel(info.soh)), element('td', '', percentLabel(info.soc)),
-          state);
-        return row;
-      }));
-
-      const ranges = ['<80%', '80–<85%', '85–<90%', '90–95%', '>95%'];
-      const counts = ranges.map(() => 0);
-      for (const { soh } of ranked) {
-        counts[soh < 80 ? 0 : soh < 85 ? 1 : soh < 90 ? 2 : soh <= 95 ? 3 : 4]++;
+      function bars(id, field, scale) {
+        $(id).replaceChildren(...groups.map(({ item, info }, index) => {
+          const isRatio = field === 'remaining';
+          const totalLife = Number.isFinite(info.cycles) && Number.isFinite(info.remaining) && (info.cycles + info.remaining) > 0
+            ? info.cycles + info.remaining : null;
+          const pct = isRatio
+            ? (totalLife ? (info.remaining / totalLife * 100) : 0)
+            : (Number.isFinite(info[field]) ? info[field] / scale * 100 : 0);
+          const bar = element('div', 'station-bar');
+          const track = element('div', 'station-bar-track');
+          track.setAttribute('aria-hidden', 'true');
+          track.append(element('span', ''));
+          bar.style.setProperty('--bar-height', Math.min(100, Math.max(0, pct)) + '%');
+          bar.style.setProperty('--bar-color', clusterColors[index]);
+          const valueText = isRatio
+            ? (totalLife ? fmt(pct, 1) + '% · 剩 ' + clusterRemainingLabel(info) : clusterRemainingLabel(info))
+            : percentLabel(info[field]);
+          bar.append(element('span', '', fmt(index + 1) + '号簇'),
+            element('strong', '', valueText), track);
+          return bar;
+        }));
       }
-      const maximum = Math.max(1, ...counts);
-      $('health-distribution').replaceChildren(...ranges.map((range, index) => {
-        const bin = element('div', 'health-bin');
-        bin.style.setProperty('--bar-height', counts[index] / maximum * 100 + '%');
-        bin.append(element('span', 'health-bar'), element('span', 'health-count', fmt(counts[index])),
-          element('span', 'health-range', range));
-        return bin;
-      }));
+      bars('station-health-bars', 'soh', 100);
+      bars('station-remaining-bars', 'remaining', 100);
+      const thermal = reports.thermal;
+      const temp = Math.max(...Object.values(reports.bess).map(report => report.meanTempDelta));
+      $('station-heat').replaceChildren(...specs([
+        ['已接入簇的最大平均温差', fmt(temp, 2) + ' ℃'],
+        ['温升预测误差（MAE）', fmt(thermal.mae, 2) + ' ℃'],
+        ['仿真预警阈值（3σ）', fmt(thermal.threshold, 2) + ' ℃'],
+        ['基线验证状态', '正常（离线）'],
+      ]));
     }
 
-    function renderStationTrend() {
+    function specs(rows) {
+      return rows.map(([label, value]) => {
+        const pair = element('div', '');
+        pair.append(element('dt', '', label), element('dd', '', value));
+        return pair;
+      });
+    }
+
+    function trendConfig(lines, xLabel, station = false) {
+      const start = Math.floor(Math.min(...lines.map(line => line.x[0])));
+      const end = Math.ceil(Math.max(...lines.map(line => line.x.at(-1))));
+      const limit = redline(seq(end - start + 1, start), 80, '80% 退役红线');
+      if (station) {
+        // Keep the semantic limit color token for the chart's threshold handling.
+        limit.endLabel = '80% 退役红线';
+      }
+      return { presentation: true, xLabel, xUnit: '次', yLabel: '健康度', yUnit: '%',
+        xDigits: 0, yDigits: 1, series: [...lines, limit] };
+    }
+
+    function renderStationTrend(groups) {
       stationChart ??= new window.BatteryChart($('station-chart'), $('station-chart-tooltip'), $('station-chart-legend'));
-      for (const button of trendButtons) button.setAttribute('aria-pressed', String(button.dataset.trendScope === trendScope));
-      const pool = trendScope === 'replay'
-        ? [...devices.values()].filter(unit => unit.type === 'replay')
-        : [...devices.values()];
-      const trend = stationCapacity(pool);
-      const basis = trendScope === 'replay'
-        ? '仅台架实测回放电芯（CNN-LSTM 模型）额定容量占比均值'
-        : '各电芯容量除以自身额定容量后等权平均';
-      const lineName = trendScope === 'replay' ? '台架电芯平均容量' : '全站平均容量';
-      if (!trend) {
-        stationChart.setData(null);
-        $('station-trend-note').textContent = '暂无可绘制的共同有效循环区间（至少需要连续两次循环） · ' +
-          basis + ' · 纳入 0 节电芯';
+      const lines = groups.flatMap(({ item, packs, info }, index) => {
+        const trace = info.trace ?? stationCapacity(packs.flatMap(entry => entry.cells).map(cell => cell.unit));
+        if (!trace || trace.x.length < 2) return [];
+        const line = comparisonSeries(fmt(index + 1) + '号簇' + (item.reportId ? '（外推等效循环）' : ''),
+          trace, clusterColors[index], item.id === 'cluster-5');
+        return [{ ...line, width: 2.2, glow: index === 1 }];
+      });
+      stationChart.setData(lines.length ? trendConfig(lines, '循环次数', true) : null);
+      $('station-trend-note').textContent = '';
+      $('station-trend-note').hidden = true;
+    }
+
+    function drawReportPack(entry) {
+      const report = reports.bess[entry.reportKey];
+      const state = report.sourceCluster === 6 ? 'watch' : 'normal';
+      const card = element('div', 'fleet-card report-pack-card');
+      card.dataset.battery = entry.id;
+      card.dataset.state = state;
+      card.append(element('h3', 'fleet-name', entry.name), element('span', 'fleet-badge', clusterStates[state]));
+      const facts = element('dl', 'report-unit-facts');
+      facts.append(...specs([
+        ['簇总压 / 串联数', fmt(report.voltage, 1) + ' V / ' + fmt(report.seriesCount) + ' 串'],
+        ['BMS 健康度', percentLabel(report.soh)],
+        ['平均压差', fmt(report.meanDeltaMv, 1) + ' mV'],
+        ['最大压差', fmt(report.maxDeltaMv, 1) + ' mV'],
+        ['平均温差', fmt(report.meanTempDelta, 2) + ' ℃'],
+      ]));
+      card.append(facts);
+      return card;
+    }
+
+    function renderComparison(cluster) {
+      const report = cluster && reports.bess[cluster.reportId];
+      const trace = cluster && reports.datasets[cluster.datasetId];
+      $('cluster-comparison').hidden = !report && !trace;
+      if (!report && !trace) {
+        comparisonChart?.setData(null);
         return;
       }
-      const { x, y } = trend;
-      stationChart.setData({ presentation: true, xLabel: '循环次数', xUnit: '次', yLabel: '额定容量占比', yUnit: '%',
-        xDigits: 0, yDigits: 1, series: [series(lineName, x, y), redline(x, 80, '80% 退役红线')] });
-      $('station-trend-note').textContent = '共同区间 第 ' + fmt(x[0]) + '–' + fmt(x.at(-1)) + ' 次循环 · ' +
-        basis + ' · 纳入 ' + fmt(pool.length) + ' 节电芯';
+      const title = $('cluster-comparison-title');
+      const facts = $('cluster-specs');
+      const note = $('cluster-chart-note');
+      comparisonChart ??= new window.BatteryChart($('cluster-chart'), $('cluster-chart-tooltip'), $('cluster-chart-legend'));
+      if (trace) {
+        const metric = trace.metrics;
+        title.textContent = trace.name + ' · 长循环归档';
+        const rows = [
+          ['SOC MAE', fmt(metric.socMae, 4) + '%'],
+          ['容量 MAE', fmt(metric.capMae, 2) + ' mAh'],
+          [fmt(metric.rulThreshold) + '% RUL MAE', fmt(metric.rulMae, 1) + ' 次'],
+        ];
+        if (cluster.datasetId === 'hust') rows.push(['80% 退役覆盖', '77 / 77 芯']);
+        if (cluster.datasetId === 'snl') rows.push(['正常温升基线 MAE', fmt(reports.thermal.mae, 3) + ' ℃']);
+        if (cluster.datasetId === 'uconn') rows.push(['RUL 外推上限', '10,000 次']);
+        facts.replaceChildren(...specs(rows));
+        const line = comparisonSeries(trace.name + ' 实测', trace, clusterColors[clusters.indexOf(cluster)]);
+        const lines = trendSeriesWithLimit(line, metric.rulThreshold);
+        if (cluster.datasetId === 'snl') {
+          const endurance = reports.lfp.curves['SNL_18650_LFP_25C_0-100_0.5-3C_a'];
+          lines.splice(1, 0, comparisonSeries('SNL 长循环 · 4,569 次', endurance, clusterColors[0]));
+        }
+        comparisonChart.setData({ presentation: true, xLabel: '累计循环', xUnit: '次', yLabel: '健康度', yUnit: '%',
+          xDigits: 0, yDigits: 1, series: lines });
+        note.textContent = '';
+        note.hidden = true;
+        return;
+      }
+      title.textContent = '单体长循环基准与 352 串大容量簇外推';
+      facts.replaceChildren(...specs([
+        ['成组规格', fmt(report.seriesCount) + ' 串 / ' + fmt(report.voltage, 1) + ' V'],
+        ['单体等效电压', fmt(report.cellVoltage, 4) + ' V'],
+        ['簇级 SOC 迁移盲测 MAE', fmt(reports.bessSocMae, 3) + '%'],
+        ['统一模型架构', 'TemporalNet (TCN-LSTM)'],
+      ]));
+      const base = reports.lfp;
+      const projected = reportProjection(report);
+      comparisonChart.setData(projected ? trendConfig([
+        comparisonSeries('单体长循环基准', base, clusterColors[1]),
+        comparisonSeries('352 串大容量簇（外推等效循环）', projected, clusterColors[4]),
+      ], '循环次数') : null);
+      note.textContent = '';
+      note.hidden = true;
     }
 
     function renderFleet() {
@@ -588,33 +786,41 @@
           const cells = entries.get(entry) ?? [];
           return { entry, cells, info: hierarchy.aggregate(cells) };
         });
-        return { item, packs, info: hierarchy.aggregate(packs.map(entry => entry.info)) };
+        const info = hierarchy.aggregateCluster(packs.flatMap(entry => entry.cells));
+        if (item.reportId) {
+          const report = reports.bess[item.reportId];
+          const trace = reportProjection(report);
+          return { item, packs, info: { ...info, trace, soh: report.soh, soc: report.soc ?? null, cycles: report.cycles ?? null,
+            remaining: trace?.remaining ?? null, projected: true, state: item.reportState } };
+        }
+        if (item.datasetId) {
+          const trace = reports.datasets[item.datasetId];
+          return { item, packs, info: { ...info, trace, soh: trace.soh, soc: trace.soc, cycles: trace.cycles,
+            remaining: trace.remaining, lowerBound: trace.lowerBound, state: trace.soh <= 80 ? 'warning' : trace.soh <= 90 ? 'watch' : 'normal' } };
+        }
+        return { item, packs, info };
       });
       const selected = groups[0];
       let cards;
       if (pack) {
         cards = selected.packs[0].cells.map(info => drawCard(info.unit, info));
       } else if (cluster) {
-        cards = selected.packs.map(({ entry, info, cells }) => drawGroup(entry, info, '含 ' + fmt(info.cellCount) + ' 节电芯', 'pack', cells));
+        cards = selected.packs.map(({ entry, info, cells }) => entry.reportKey ?
+          drawReportPack(entry) : drawGroup(entry, info, '', 'pack', cells));
       } else {
-        cards = groups.map(({ item, packs, info }) => drawGroup(item, info,
-          '含 ' + fmt(packs.length) + ' 个电池包 · ' + fmt(info.cellCount) + ' 节电芯', 'cluster',
-          packs.flatMap(entry => entry.cells)));
+        cards = groups.map(drawCluster);
       }
       $('fleet-title').textContent = title;
       $('fleet-total-label').textContent = level + '总数';
       $('add-battery').hidden = !pack;
       $('fleet-alerts').hidden = Boolean(cluster);
-      $('fleet-shortfall').hidden = !cluster;
-      if (cluster) renderExtremes(selected.packs.flatMap(entry => entry.cells), !pack);
-      else {
-        const cells = groups.flatMap(({ packs }) => packs.flatMap(({ cells }) => cells));
-        const { soc, soh, cellCount } = hierarchy.aggregate(cells);
-        $('station-soc').textContent = percentLabel(soc);
-        $('station-soh').textContent = percentLabel(soh);
-        $('station-cells').textContent = fmt(cellCount) + ' 节';
-        renderStation(groups, cells, soc, soh);
-        renderAlerts(cells);
+      $('fleet-shortfall').hidden = !pack || Boolean(pack.reportKey);
+      if (!cluster) {
+        renderStation(groups);
+        renderAlerts(groups);
+        renderStationTrend(groups);
+      } else if (pack) {
+        renderExtremes(selected.packs.flatMap(entry => entry.cells), !pack);
       }
       const filter = filters.get(filterKey()) ?? 'all';
       for (const button of filterButtons) button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
@@ -638,7 +844,8 @@
       const info = snapshot(unit);
       renderDiagnosis(info, unit);
       $('result-soc').textContent = fmt(info.soc, 1) + '%';
-      $('result-soc-note').textContent = unit.type === 'replay' ? '归档放电进度' :
+      $('result-soc-note').textContent = unit.type === 'replay' ? '归档放电进度' : unit.type === 'archive' ?
+        (Number.isFinite(info.soc) ? '归档快照' : '暂无同口径记录') :
         '按 ' + fmt(unit.params.voltage, 3) + ' V 静置单体电压估算';
       const bar = $('result-soc-bar');
       bar.closest('button').dataset.state = info.state;
@@ -656,30 +863,50 @@
     function renderDetail(unit, refill) {
       const info = snapshot(unit);
       const staticMode = unit.type === 'static';
+      const archiveMode = unit.type === 'archive';
       const state = $('battery-state');
       const label = cellLabel(unit);
       $('battery-title').textContent = label;
       document.querySelector('#breadcrumbs [aria-current="page"]').textContent = label;
       state.dataset.state = info.state;
-      state.textContent = statusNames[info.state];
-      $('battery-source').textContent = staticMode ? '静态参数估算' : '深度学习模型';
-      $('battery-context').textContent = staticMode ?
+      state.textContent = unit.field ? '归档电压' : statusNames[info.state];
+      $('battery-source').textContent = staticMode ? '静态参数估算' : archiveMode ? '归档记录' : '台架回放';
+      $('battery-context').textContent = archiveMode ? unit.trace?.note ?? '电站单芯电压归档' : staticMode ?
         model.chemistries[unit.params.chemistry].label + ' · 额定 ' + fmt(unit.params.ratedAh, 1) + ' Ah · 健康度估算 ' + fmt(info.soh, 1) + '%' :
         unit.cell.label + ' · 台架回放 · 额定 ' + fmt(unit.cell.rated, 1) + ' Ah';
+      const reading = unit.field?.voltageSample;
+      if (reading) {
+        $('battery-context').textContent += ' · 归档 Volt1 电压 ' + fmt(reading.voltage, 3) + ' V（较簇均值 ' +
+          fmt(reading.deviationMv, 2) + ' mV，' + reading.date + '） · 无对应单芯温度偏差记录';
+      } else if (staticMode) {
+        const peers = [...devices.values()].filter(item => parents.get(item.id).pack === route.pack).map(snapshot);
+        const deviation = (field, scale, suffix) => {
+          const readings = peers.map(peer => peer[field]).filter(Number.isFinite);
+          if (readings.length < 2) return '暂无对照';
+          const mean = readings.reduce((total, value) => total + value, 0) / readings.length;
+          return fmt((info[field] - mean) * scale, 1) + suffix;
+        };
+        $('battery-context').textContent += ' · 较包均值（录入参数）压差 ' + deviation('voltage', 1000, ' mV') +
+          ' / 温差 ' + deviation('temperature', 1, ' ℃');
+      }
       $('result-cap').textContent = capacityLabel(info);
-      $('result-cap-note').textContent = staticMode ? '预计下一次充满后可放出的电量' :
+      $('result-cap-note').textContent = archiveMode ? '暂无下一循环容量预测记录' : staticMode ? '预计下一次充满后可放出的电量' :
         '归档中的第 ' + (unit.cycle + 1) + ' 次放电预测';
       const lifeResult = $('result-life');
       lifeResult.textContent = lifeLabel(info);
       lifeResult.dataset.format = !info.retired && Number.isFinite(info.remaining) ? 'number' : 'text';
-      $('result-life-note').textContent = info.retired ? '容量已到所设退役红线' :
+      $('result-life-note').textContent = archiveMode ? (unit.trace ? '按归档评估起点 · 阈值 ' + info.threshold + '%' : '暂无单芯寿命记录') :
+        info.retired ? '容量已到所设退役红线' :
         (staticMode ? '从当前已用循环数起算' : '从第 ' + unit.life.origin + ' 次循环起算');
       lifeResult.closest('button').dataset.state = info.retired ? 'warning' : 'normal';
+      const thermal = reports.thermal;
+      $('result-thermal').textContent = '提前 ' + fmt(thermal.staticMinute - thermal.warningMinute) + ' min';
+      $('result-thermal-note').textContent = '仿真 · 3σ 阈值 ' + fmt(thermal.threshold, 2) + ' ℃';
       for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === route.view));
       $('battery-config').hidden = !staticMode;
       $('delete-battery').hidden = !staticMode || !unit.added;
       if (staticMode && refill) fillForm(edit, unit.params);
-      $('time-controls').hidden = staticMode || route.view !== 'soc';
+      $('time-controls').hidden = unit.type !== 'replay' || route.view !== 'soc';
       if (!$('time-controls').hidden) {
         time.min = 0;
         time.max = unit.record.time.length - 1;
@@ -688,7 +915,8 @@
 
       const graph = chartsFor(unit, route.view);
       $('chart-title').textContent = graph.title;
-      $('chart-context').textContent = graph.note;
+      $('chart-context').textContent = '';
+      $('chart-context').hidden = true;
       chart.setData({ presentation: true, ...graph.chart });
       if (Number.isFinite(graph.cursor)) chart.setCursor(graph.cursor);
       updateCharge(unit);
@@ -706,9 +934,17 @@
       const id = hash.get('cell') || hash.get('battery');
       const view = hash.get('view');
       const parent = parents.get(id);
+      const legacy = parent?.pack.legacyRoute;
+      if ((legacy && hash.get('cluster') === legacy.clusterId && hash.get('pack') === legacy.packId) ||
+          (!id && hash.get('cluster') === 'cluster-4' && hash.get('pack') === 'pack-1')) {
+        return { cluster: parent?.cluster ?? clusters.find(item => item.id === 'cluster-5'),
+          pack: parent?.pack ?? clusters.find(item => item.id === 'cluster-5').packs[0], id,
+          view: Object.hasOwn(viewNames, view) ? view : 'soc' };
+      }
       const cluster = clusters.find(item => item.id === hash.get('cluster')) ?? (!hash.has('cluster') ? parent?.cluster : null);
       const pack = cluster?.packs.find(item => item.id === hash.get('pack')) ?? (!hash.has('pack') && parent?.cluster === cluster ? parent?.pack : null);
-      return { cluster, pack, id: pack && parent?.pack === pack ? id : null, view: Object.hasOwn(viewNames, view) ? view : 'soc' };
+      const defaultView = devices.get(id)?.type === 'archive' ? 'life' : 'soc';
+      return { cluster, pack, id: pack && parent?.pack === pack ? id : null, view: Object.hasOwn(viewNames, view) ? view : defaultView };
     }
 
     function trail() {
@@ -743,6 +979,9 @@
     function showRoute() {
       if (location.hash === renderedHash) return;
       renderedHash = location.hash;
+      flushEdit();
+      window.cancelAnimationFrame(timeFrame);
+      timeFrame = undefined;
       const previous = route.id;
       route = readRoute();
       stop();
@@ -756,19 +995,20 @@
       $('fleet-insights').hidden = !stationMode;
       $('station-trend').hidden = !stationMode;
       if (!stationMode) stationChart?.setData(null);
+      renderComparison(!route.id && !route.pack ? route.cluster : null);
       if (route.id) renderDetail(devices.get(route.id), previous !== route.id);
       else {
         chart.setData(null);
         renderFleet();
-        if (stationMode) renderStationTrend();
       }
     }
 
-    function navigate({ cluster, pack, id, view = 'soc' } = {}, replace = false) {
+    function navigate({ cluster, pack, id, view } = {}, replace = false) {
+      const targetView = view ?? (devices.get(id)?.type === 'archive' ? 'life' : 'soc');
       const params = new URLSearchParams();
       if (cluster) params.set('cluster', cluster.id);
       if (pack) params.set('pack', pack.id);
-      if (id) { params.set('cell', id); params.set('view', view); }
+      if (id) { params.set('cell', id); params.set('view', targetView); }
       const fragment = cluster ? '#' + params : location.href.split('#')[0];
       if (location.hash === (cluster ? fragment : '')) return;
       history[replace ? 'replaceState' : 'pushState'](null, '', fragment);
@@ -811,6 +1051,22 @@
       return params;
     }
 
+    function flushEdit() {
+      if (editFrame === undefined) return;
+      window.cancelAnimationFrame(editFrame);
+      editFrame = undefined;
+      const unit = devices.get(route.id);
+      if (unit?.type !== 'static') return;
+      try {
+        const updated = staticUnit(unit.id, formValues(edit), unit.added);
+        devices.set(unit.id, updated);
+        renderDetail(updated, false);
+        persist();
+      } catch (error) {
+        edit.querySelector('[data-form-error]').textContent = error.message;
+      }
+    }
+
     for (const form of [edit, add]) {
       form.querySelector('[data-fields]').append($('battery-fields').content.cloneNode(true));
       ranges(form);
@@ -821,16 +1077,7 @@
         const feedback = form.querySelector('[data-form-error]');
         feedback.textContent = '';
         if (form !== edit) return;
-        const unit = devices.get(route.id);
-        if (unit?.type !== 'static') return;
-        try {
-          const updated = staticUnit(unit.id, formValues(form), unit.added);
-          devices.set(unit.id, updated);
-          renderDetail(updated, false);
-          persist();
-        } catch (error) {
-          feedback.textContent = error.message;
-        }
+        if (editFrame === undefined) editFrame = window.requestAnimationFrame(flushEdit);
       });
     }
     edit.addEventListener('submit', event => event.preventDefault());
@@ -874,12 +1121,6 @@
       filters.set(filterKey(), button.dataset.filter);
       renderFleet();
     });
-    $('trend-scope').addEventListener('click', event => {
-      const button = event.target.closest('button[data-trend-scope]');
-      if (!button || button.getAttribute('aria-pressed') === 'true') return;
-      trendScope = button.dataset.trendScope;
-      renderStationTrend();
-    });
     grid.addEventListener('click', event => {
       const button = event.target.closest('button[data-battery]');
       if (!button) return;
@@ -893,10 +1134,14 @@
     for (const button of viewButtons) button.addEventListener('click', () => navigate({ ...route, view: button.dataset.view }));
     time.addEventListener('input', () => {
       stop();
-      const current = devices.get(route.id);
-      if (current?.type !== 'replay') return;
-      current.sample = time.valueAsNumber;
-      updateCharge(current);
+      if (timeFrame !== undefined) return;
+      timeFrame = window.requestAnimationFrame(() => {
+        timeFrame = undefined;
+        const current = devices.get(route.id);
+        if (current?.type !== 'replay') return;
+        current.sample = time.valueAsNumber;
+        updateCharge(current);
+      });
     });
     timeButton.addEventListener('click', () => {
       if (playback !== null) { stop(); return; }
@@ -918,7 +1163,7 @@
 
     window.addEventListener('hashchange', () => { if (location.hash !== '#main-content') showRoute(); });
     window.addEventListener('popstate', showRoute);
-    window.addEventListener('pagehide', stop);
+    window.addEventListener('pagehide', () => { flushEdit(); stop(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
     $('dashboard').hidden = false;
     showRoute();

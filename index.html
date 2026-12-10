@@ -15,7 +15,16 @@
   <a class="skip-link" href="#main-content">跳到主要内容</a>
   <header class="site-header console-header">
     <div class="shell header-inner">
-      <div class="console-wing console-wing--left" aria-hidden="true"></div>
+      <div class="console-wing console-wing--left">
+        <div class="mode-placeholder" role="group" aria-label="运行模式待接入现场高频数据">
+          <div class="mode-indicators">
+            <span class="mode-indicator">跟网</span>
+            <span class="mode-indicator">构网</span>
+            <span class="mode-indicator">离网</span>
+          </div>
+          <span class="mode-pending">待接入现场高频</span>
+        </div>
+      </div>
       <div class="console-title">
         <strong>储能电池数字孪生监测系统</strong>
       </div>
@@ -38,23 +47,23 @@
       <section id="fleet-page" aria-labelledby="fleet-title">
         <div class="fleet-workspace">
           <section class="fleet-status scada-panel" aria-labelledby="fleet-status-title">
-            <h2 id="fleet-status-title" class="panel-heading">状态统计 <span class="panel-label" lang="en">STATUS</span></h2>
+            <h2 id="fleet-status-title" class="panel-heading">状态统计</h2>
             <dl class="fleet-summary">
               <div><dt id="fleet-total-label">电池总数</dt><dd id="fleet-total">—</dd></div>
               <div data-state="normal"><dt>状态正常</dt><dd id="fleet-normal">—</dd></div>
-              <div data-state="watch"><dt>容量偏低</dt><dd id="fleet-watch">—</dd></div>
+              <div data-state="watch"><dt>需关注</dt><dd id="fleet-watch">—</dd></div>
               <div data-state="warning"><dt>建议维护</dt><dd id="fleet-warning">—</dd></div>
             </dl>
             <div id="station-summary" class="station-summary" hidden>
-              <dl id="station-gauge" class="station-gauge"><div><dt>全站平均电量</dt><dd id="station-soc">—</dd></div></dl>
-              <dl class="station-metrics" aria-label="全站运行汇总">
+              <dl id="station-gauge" class="station-gauge"><div><dt>各簇平均电量</dt><dd id="station-soc">—</dd></div></dl>
+              <dl class="station-metrics" aria-label="各簇运行汇总">
                 <div><dt>平均健康度</dt><dd id="station-soh">—</dd><dd id="station-health-led" class="charge-led" aria-hidden="true"></dd></div>
-                <div><dt>监测电芯</dt><dd id="station-cells">—</dd></div>
+                <div><dt>监测电池簇数</dt><dd id="station-cells">—</dd></div>
               </dl>
             </div>
           </section>
           <section id="fleet-alerts" class="fleet-alerts scada-panel" aria-labelledby="alerts-title" hidden>
-            <h2 id="alerts-title" class="section-heading panel-heading">异常定位 <span class="panel-label" lang="en">ALARM</span></h2>
+            <h2 id="alerts-title" class="section-heading panel-heading">异常定位</h2>
             <div id="alert-list" class="alert-list"></div>
           </section>
           <section id="fleet-shortfall" class="fleet-shortfall scada-panel" aria-labelledby="fleet-shortfall-title" hidden>
@@ -63,10 +72,19 @@
           </section>
         </div>
         <div class="fleet-center">
+          <section id="cluster-comparison" class="scada-panel" aria-labelledby="cluster-comparison-title" hidden>
+            <h2 id="cluster-comparison-title" class="panel-heading">单体长循环基准与 352 串大容量簇外推</h2>
+            <dl id="cluster-specs" class="cluster-specs"></dl>
+            <div id="cluster-chart-legend" class="chart-legend" aria-label="曲线图例"></div>
+            <div class="chart-frame cluster-chart-frame">
+              <canvas id="cluster-chart" aria-describedby="cluster-chart-note">当前浏览器无法显示趋势图。</canvas>
+              <div id="cluster-chart-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+            <p id="cluster-chart-note" class="chart-context"></p>
+          </section>
           <section class="fleet-equipment scada-panel" aria-labelledby="fleet-title">
             <header class="page-heading panel-heading">
               <h1 id="fleet-title" tabindex="-1">电池簇总览</h1>
-              <span class="panel-label station-label" lang="en">CLUSTER OVERVIEW</span>
               <button id="add-battery" class="button primary" type="button" aria-haspopup="dialog" hidden>
                 <span class="plus-icon" aria-hidden="true"></span>添加电芯
               </button>
@@ -81,13 +99,9 @@
             <div id="fleet-grid" class="fleet-grid"></div>
           </section>
           <section id="station-trend" class="scada-panel station-trend" aria-labelledby="station-trend-title" hidden>
-            <h2 id="station-trend-title" class="panel-heading">全站容量衰减趋势 <span class="panel-label" lang="en">CAPACITY TREND</span></h2>
+            <h2 id="station-trend-title" class="panel-heading">各电池簇健康度衰减对比</h2>
             <div class="station-trend-bar">
               <div id="station-chart-legend" class="chart-legend" aria-label="曲线图例"></div>
-              <div id="trend-scope" class="fleet-filter trend-scope" role="group" aria-label="衰减趋势口径">
-                <button type="button" data-trend-scope="all" aria-pressed="true">全站均线</button>
-                <button type="button" data-trend-scope="replay" aria-pressed="false">仅台架实测</button>
-              </div>
             </div>
             <div class="chart-frame station-chart-frame">
               <canvas id="station-chart" aria-describedby="station-trend-note">当前浏览器无法显示趋势图。</canvas>
@@ -96,22 +110,18 @@
             <p id="station-trend-note" class="chart-context"></p>
           </section>
         </div>
-        <aside id="fleet-insights" class="fleet-insights" aria-label="电芯分布与短板" hidden>
-          <section id="station-thermal" class="scada-panel" aria-labelledby="thermal-title">
-            <h2 id="thermal-title" class="panel-heading">电芯温度分布 <span class="panel-label" lang="en">THERMAL</span></h2>
-            <div id="thermal-grid" class="thermal-grid"></div>
-            <p class="thermal-note chart-context">平均工作温度 · 灰色为无数据</p>
+        <aside id="fleet-insights" class="fleet-insights" aria-label="电池簇运行对比" hidden>
+          <section class="scada-panel" aria-labelledby="health-title">
+            <h2 id="health-title" class="panel-heading">各电池簇健康度对比</h2>
+            <div id="station-health-bars" class="station-bars"></div>
           </section>
-          <section id="station-top" class="scada-panel" aria-labelledby="station-top-title">
-            <h2 id="station-top-title" class="panel-heading">电芯短板排行 <span class="panel-label" lang="en">TOP 5</span></h2>
-            <table class="station-top-table" aria-labelledby="station-top-title">
-              <thead><tr><th scope="col">编号</th><th scope="col">健康度</th><th scope="col">电量</th><th scope="col">状态</th></tr></thead>
-              <tbody id="station-top-body"></tbody>
-            </table>
+          <section class="scada-panel" aria-labelledby="remaining-title">
+            <h2 id="remaining-title" class="panel-heading">各电池簇剩余寿命占比</h2>
+            <div id="station-remaining-bars" class="station-bars"></div>
           </section>
-          <section id="station-health" class="scada-panel" aria-labelledby="station-health-title">
-            <h2 id="station-health-title" class="panel-heading">健康度分布 <span class="panel-label" lang="en">HEALTH</span></h2>
-            <div id="health-distribution" class="health-distribution"></div>
+          <section class="scada-panel" aria-labelledby="thermal-title">
+            <h2 id="thermal-title" class="panel-heading">热安全残差状态概览</h2>
+            <dl id="station-heat" class="thermal-summary"></dl>
           </section>
         </aside>
       </section>
@@ -151,6 +161,11 @@
             <span class="result-title">剩余循环寿命</span>
             <strong id="result-life" class="result-value"></strong>
             <span id="result-life-note" class="result-note"></span>
+          </button>
+          <button class="result-card" type="button" data-view="thermal" aria-controls="trend-panel" aria-pressed="false">
+            <span class="result-title">热安全与温升残差</span>
+            <strong id="result-thermal" class="result-value"></strong>
+            <span id="result-thermal-note" class="result-note"></span>
           </button>
         </div>
 

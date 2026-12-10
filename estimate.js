@@ -82,7 +82,7 @@
     const state = retired ? 'warning' : soh <= threshold + 10 ? 'watch' : 'normal';
 
     return {
-      soc, soh, nextAh: capacityAt(completedCycles + 1), remaining, retired, retirementCycle, thresholdAh, state,
+      soc, soh, nextAh: capacityAt(completedCycles + 1), remaining, retired, retirementCycle, thresholdAh, state, capacityAt,
       series: {
         soc: { x: socPoints.map(([v]) => v), y: socPoints.map(([, value]) => value), point: voltage },
         cap: cycleSeries(0, Math.max(completedCycles + 1, Math.floor(retirementCycle / 4)), cycles, capacityAt),

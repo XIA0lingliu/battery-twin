@@ -14,6 +14,7 @@
     model: "#63ccff", limit: "#ff9b99", threshold: "#ff9b99",
   };
   const finite = Number.isFinite;
+  const maxPlotPoints = 360;
   const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
   const customColor = /^--[\w-]+$/;
   const joins = (previous, point) => previous && previous.y !== null && point.y !== null && !point.gapBefore;
@@ -30,9 +31,7 @@
     return validColor(color) ? color : fallback;
   }
 
-  function lowerBound(items, x, getX = value => value) {
-    let left = 0;
-    let right = items.length;
+  function lowerBound(items, x, getX = value => value, left = 0, right = items.length) {
     while (left < right) {
       const middle = (left + right) >>> 1;
       if (getX(items[middle]) < x) left = middle + 1;
@@ -41,11 +40,30 @@
     return left;
   }
 
-  function nearest(items, x) {
-    const right = lowerBound(items, x);
-    if (!right) return 0;
-    if (right === items.length || x - items[right - 1] <= items[right] - x) return right - 1;
+  function nearest(items, x, first = 0, last = items.length - 1) {
+    const right = lowerBound(items, x, undefined, first, last + 1);
+    if (right === first) return first;
+    if (right > last || x - items[right - 1] <= items[right] - x) return right - 1;
     return right;
+  }
+
+  function pointerValue([min, max], ratio) {
+    if (ratio === 1) return max;
+    const span = max - min;
+    return finite(span) ? Math.min(max, min + span * ratio) : min * (1 - ratio) + max * ratio;
+  }
+
+  function pointerBins(xs, domain) {
+    // Power-of-two bins keep their boundaries exact in the pointer ratio.
+    const count = 2 ** Math.ceil(Math.log2(xs.length));
+    const bins = new Uint32Array(count + 1);
+    let index = 0;
+    for (let bin = 1; bin <= count; bin++) {
+      const x = pointerValue(domain, bin / count);
+      while (index + 1 < xs.length && x - xs[index] > xs[index + 1] - x) index++;
+      bins[bin] = index;
+    }
+    return bins;
   }
 
   function validDomain(domain) {
@@ -140,6 +158,8 @@
     return {
       points,
       values,
+      firstValueX: points.find(point => point.y !== null)?.x ?? Infinity,
+      lastValueX: points.findLast(point => point.y !== null)?.x ?? -Infinity,
       name: String(series.name ?? `曲线 ${index + 1}`),
       color,
       fallbackColor,
@@ -148,8 +168,72 @@
       digits: digits(series.digits),
       signed: series.signed === true,
       width: finite(series.width) ? clamp(series.width, 0.75, 8) : 2,
+      glow: series.glow === true,
+      endLabel: typeof series.endLabel === "string" ? series.endLabel.trim() : "",
       visible: true,
     };
+  }
+
+  function samplePoints(points, [left, right], annotations, limits) {
+    if (points.length <= maxPlotPoints) return points;
+    const getX = point => point.x;
+    const first = Math.max(0, lowerBound(points, left, getX) - 1);
+    let last = lowerBound(points, right, getX);
+    while (last < points.length && points[last].x === right) last++;
+    last = Math.min(points.length - 1, last);
+    if (last - first + 1 <= maxPlotPoints) return points.slice(first, last + 1);
+
+    const mandatory = new Set([first, last]);
+    let firstValue = first;
+    while (firstValue <= last && points[firstValue].y === null) firstValue++;
+    if (firstValue > last) return [];
+    let lastValue = last;
+    while (points[lastValue].y === null) lastValue--;
+    mandatory.add(firstValue);
+    mandatory.add(lastValue);
+    for (const note of annotations) {
+      if (note.x < left || note.x > right || mandatory.size > maxPlotPoints - 2) continue;
+      const index = lowerBound(points, note.x, getX, first, last + 1);
+      if (index <= last) mandatory.add(index);
+      if (index > first && points[index]?.x !== note.x) mandatory.add(index - 1);
+    }
+
+    const boundaries = new Set();
+    for (let i = first + 1; i <= last && mandatory.size + boundaries.size <= maxPlotPoints; i++) {
+      const previous = points[i - 1];
+      const point = points[i];
+      const connected = joins(previous, point);
+      const crossesLimit = connected && limits.some(limit => {
+        const from = limit.values.get(previous.x);
+        const to = limit.values.get(point.x);
+        return finite(from) && finite(to) && Math.sign(previous.y - from) !== Math.sign(point.y - to);
+      });
+      if (connected && !crossesLimit) continue;
+      if (previous.y !== null && !mandatory.has(i - 1)) boundaries.add(i - 1);
+      if (point.y !== null && !mandatory.has(i)) boundaries.add(i);
+    }
+    // If there are too many boundaries, the drawing still breaks across every skipped gap.
+    if (mandatory.size + boundaries.size <= maxPlotPoints) {
+      for (const index of boundaries) mandatory.add(index);
+    }
+
+    const remaining = maxPlotPoints - mandatory.size;
+    const available = last - first + 1 - mandatory.size;
+    const sampled = [];
+    let candidate = 0;
+    let slot = 1;
+    let broken = false;
+    for (let i = first; i <= last; i++) {
+      const point = points[i];
+      broken ||= i > first && !joins(points[i - 1], point);
+      if (!mandatory.has(i)) {
+        if (slot > remaining || candidate++ !== Math.round(slot * (available + 1) / (remaining + 1)) - 1) continue;
+        slot++;
+      }
+      sampled.push(broken && !point.gapBefore ? { ...point, gapBefore: true } : point);
+      broken = false;
+    }
+    return sampled;
   }
 
   function zeroScale(domain, count) {
@@ -343,9 +427,15 @@
         if (this.input) this.updateCursor(null, null);
         return;
       }
-      const [min, max] = plot.xDomain;
       const ratio = (x - plot.left) / (plot.right - plot.left);
-      this.updateCursor(this.cursorXs[nearest(this.cursorXs, min * (1 - ratio) + max * ratio)], "pointer");
+      const bins = plot.pointerBins;
+      const count = bins.length - 1;
+      const bin = Math.min(count - 1, Math.floor(ratio * count));
+      const first = bins[bin];
+      const last = bins[bin + 1];
+      // A crowded bin can contain several distinct nearest-point intervals.
+      const index = first === last ? first : nearest(this.cursorXs, pointerValue(plot.xDomain, ratio), first, last);
+      this.updateCursor(this.cursorXs[index], "pointer");
     }
 
     handleKey(event) {
@@ -455,13 +545,19 @@
       const project = (value, domain) => clamp(fraction(value, domain), -10000, 10001);
       const x = value => left + project(value, xDomain) * (right - left);
       const y = value => bottom - project(value, yDomain) * (bottom - top);
+      const bins = pointerBins(this.cursorXs, xDomain);
       const setPlot = () => {
-        this.plot = { left, right, top, bottom, xAxisY, width, height, x, y, xDomain, yDomain };
+        this.plot = { left, right, top, bottom, xAxisY, width, height, x, y, xDomain, yDomain, pointerBins: bins };
       };
       setPlot();
       const trend = this.series.find(series => series.visible && !series.dashed &&
         series.color !== "--plot-limit" && series.color !== "--plot-threshold");
+      const limits = this.series.filter(series => series.visible &&
+        (series.color === "--plot-limit" || series.color === "--plot-threshold"));
       for (const series of this.series) {
+        if (series.visible) {
+          series.drawPoints = samplePoints(series.points, xDomain, this.annotations, series === trend ? limits : []);
+        }
         const fallback = gridTheme && series.color.startsWith("--plot-") && gridColors[series.color.slice(7)];
         series.plotColor = resolveColor(style, series.color, fallback || series.fallbackColor);
         const activeLimit = series.visible && series.dashed && series.color === "--plot-limit" &&
@@ -472,7 +568,8 @@
           });
         series.strokeColor = activeLimit ? resolveColor(style, "--plot-limit-active", series.plotColor) : series.plotColor;
         series.strokeWidth = activeLimit ? Math.min(8, series.width + 1) :
-          gridTheme && series === trend ? Math.max(2.5, series.width) : series.width;
+          gridTheme && series === trend && this.canvas.id !== "station-chart"
+            ? Math.max(2.5, series.width) : series.width;
         series.dash = series.dashed ? (activeLimit ? [7, 5] : [6, 4]) : [];
       }
       let notes = this.annotationLayout(style);
@@ -496,6 +593,7 @@
       }
       ctx.restore();
       this.drawAnnotations(notes);
+      this.drawEndLabels();
     }
 
     domains() {
@@ -548,9 +646,10 @@
       ctx.rect(left, top, right - left, bottom - top);
       ctx.clip();
       ctx.beginPath();
-      for (let index = 1; index < trend.points.length; index++) {
-        const previous = trend.points[index - 1];
-        const point = trend.points[index];
+      const points = trend.drawPoints;
+      for (let index = 1; index < points.length; index++) {
+        const previous = points[index - 1];
+        const point = points[index];
         if (!joins(previous, point) || previous.x === point.x) continue;
         const from = x(previous.x);
         const to = x(point.x);
@@ -647,7 +746,7 @@
       ctx.lineJoin = "round";
       ctx.setLineDash(series.dash);
       ctx.beginPath();
-      series.points.forEach((point, index, points) => {
+      series.drawPoints.forEach((point, index, points) => {
         if (point.y === null) return;
         const previous = points[index - 1];
         const next = points[index + 1];
@@ -659,12 +758,49 @@
           isolated.push(point);
         }
       });
+      if (series.glow) {
+        ctx.save();
+        ctx.shadowColor = "rgba(37, 220, 255, 0.38)";
+        ctx.shadowBlur = 4 * this.base.width / this.plot.width;
+      }
       ctx.stroke();
       for (const point of isolated) {
         ctx.beginPath();
         ctx.arc(x(point.x), y(point.y), Math.max(2, series.width / 2), 0, Math.PI * 2);
         ctx.fill();
       }
+      if (series.glow) ctx.restore();
+    }
+
+    drawEndLabels() {
+      const ctx = this.baseCtx;
+      const { left, right, top, bottom, x, y, xDomain, yDomain } = this.plot;
+      const padding = 4;
+      const height = 18;
+      const maxTextWidth = right - left - 4 - padding * 2;
+      if (maxTextWidth <= 0 || bottom - top < height + 4) return;
+      ctx.save();
+      ctx.font = font;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      for (const series of this.series) {
+        if (!series.visible || !series.endLabel) continue;
+        const end = series.points.findLast(point => point.y !== null);
+        if (!end || end.x < xDomain[0] || end.x > xDomain[1] || end.y < yDomain[0] || end.y > yDomain[1]) continue;
+        const px = x(end.x);
+        const py = y(end.y);
+        const textWidth = Math.min(ctx.measureText(series.endLabel).width, maxTextWidth);
+        const width = textWidth + padding * 2;
+        const gap = Math.ceil(series.strokeWidth / 2) + 3;
+        const labelX = clamp(px - width, left + 2, right - width - 2);
+        const above = py - height - gap;
+        const labelY = clamp(above >= top + 2 ? above : py + gap, top + 2, bottom - height - 2);
+        ctx.fillStyle = this.theme.bg;
+        ctx.fillRect(labelX, labelY, width, height);
+        ctx.fillStyle = series.strokeColor;
+        ctx.fillText(series.endLabel, labelX + padding, labelY + height / 2, textWidth);
+      }
+      ctx.restore();
     }
 
     annotationLayout(style, aboveBand = false, belowBand = false) {
@@ -680,7 +816,10 @@
         const previous = point && notes.findLast(item => item.point && Math.hypot(item.px - px, item.py - py) < 7);
         notes.push({
           px, py, point, label: note.label, placement: note.placement,
-          radius: previous ? previous.radius + 3 : 4.5, ring: Boolean(previous),
+          radius: finite(note.radius) ? clamp(note.radius, 1, 16) : previous ? previous.radius + 3 : 4.5,
+          ring: typeof note.ring === "boolean" ? note.ring : Boolean(previous),
+          strokeColor: resolveColor(style, note.strokeColor, this.theme.bg),
+          strokeWidth: finite(note.strokeWidth) ? clamp(note.strokeWidth, 0, 4) : 1,
           color: resolveColor(style, note.color, this.theme.threshold),
         });
       }
@@ -688,8 +827,8 @@
 
       const padding = 5;
       const labelHeight = 18;
-      const occupied = notes.filter(note => note.point).map(({ px, py, radius }) => {
-        const margin = radius + 1.5;
+      const occupied = notes.filter(note => note.point).map(({ px, py, radius, ring, strokeWidth }) => {
+        const margin = radius + Math.max(1.5, (ring ? 0.75 : 0) + strokeWidth / (ring ? 1 : 2));
         return { x: px - margin, y: py - margin, width: margin * 2, height: margin * 2 };
       });
       const strokes = [];
@@ -697,7 +836,7 @@
         for (const series of this.series) {
           if (!series.visible) continue;
           const margin = series.strokeWidth / 2 + 2;
-          series.points.forEach((point, index, points) => {
+          series.drawPoints.forEach((point, index, points) => {
             if (point.y === null) return;
             const previous = points[index - 1];
             const connected = joins(previous, point);
@@ -748,8 +887,10 @@
     }
 
     drawAnnotations(notes) {
+      if (!notes.length) return;
       const ctx = this.baseCtx;
       const { top, bottom } = this.plot;
+      ctx.save();
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 3]);
       for (const { px, point, color } of notes) {
@@ -780,16 +921,24 @@
         ctx.fillStyle = this.theme.label;
         ctx.fillText(label, x + width / 2, y + height / 2, width - 10);
       }
-      for (const { px, py, point, color, radius, ring } of notes.slice().reverse()) {
+      for (const { px, py, point, color, radius, ring, strokeColor, strokeWidth } of notes.slice().reverse()) {
         if (!point) continue;
         ctx.beginPath();
         ctx.arc(px, py, radius, 0, Math.PI * 2);
-        ctx.lineWidth = ring ? 1.5 : 1;
-        ctx.strokeStyle = ring ? color : this.theme.bg;
         ctx.fillStyle = color;
         if (!ring) ctx.fill();
-        ctx.stroke();
+        if (strokeWidth > 0) {
+          ctx.lineWidth = ring ? 1.5 + strokeWidth * 2 : strokeWidth;
+          ctx.strokeStyle = strokeColor;
+          ctx.stroke();
+        }
+        if (ring) {
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = color;
+          ctx.stroke();
+        }
       }
+      ctx.restore();
     }
 
     readout(value) {
@@ -804,7 +953,11 @@
           : `${series.signed ? `${y > 0 ? "+" : ""}${y.toFixed(precision ?? 3)}` : format(y, precision)}${unit ? ` ${unit}` : ""}`;
         rows.push({ text: `${series.name}  ${label}`, series, y: plotted ? y : null });
       };
-      for (const series of this.series) if (series.visible) addRow(series, true);
+      for (const series of this.series) {
+        if (!series.visible) continue;
+        if (this.series.length > 1 && (value < series.firstValueX || value > series.lastValueX)) continue;
+        addRow(series, true);
+      }
       for (const series of this.tooltipSeries) addRow(series, false);
       return rows;
     }
